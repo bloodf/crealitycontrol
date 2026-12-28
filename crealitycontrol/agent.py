@@ -76,6 +76,7 @@ def _percent_fields(payload, view, fields):
             payload[dest] = int(value / divisor)
 
 
+from . import spools
 from .control import Store
 from .protocol import Fault, Printer
 
@@ -195,7 +196,44 @@ def _tray(index, profile=None, color=""):
     return tray
 
 
-def _ams(device, view):
+def _preset_context(device):
+    """(printer model, first nozzle) of the active preset bound to this device, read on the host thread."""
+    state, endpoint = _preset_binding()
+    if state != "syncMatch" or endpoint not in (
+        device.host,
+        f"{device.host}:{device.port}",
+    ):
+        return None
+    try:
+        preset = orca.host.preset_bundle().current_printer_preset()
+        model = preset.config_value("printer_model")
+        nozzle = preset.config_value("nozzle_diameter")
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return None
+    model = " ".join(model.split()) if isinstance(model, str) else ""
+    nozzle = re.split(r"[,;]", str(nozzle or ""))[0].strip()
+    return (model, nozzle) if model else None
+
+
+def _spooler_ids(device, view, devices, folder, context):
+    """{(module, slot): Spooler filament_id} for spools located exactly at a CFS position."""
+    try:
+        source = spools.read_source()
+        _, accepted = spools.match(view, device, devices, source)
+        if not accepted or not context:
+            return {}
+        profiles = spools.read_profiles(folder, source.get("started"))
+        ids = {}
+        for place, (sid, row) in accepted.items():
+            value = spools.tray_id(profiles, sid, row, context)
+            if value:
+                ids[place] = value
+        return ids
+    except Exception:  # noqa: BLE001 - keep the Generic profile when Spooler data is unusable.
+        return {}
+
+
+def _ams(device, view, ids=None):
     units = []
     modules = loaded = 0
     for box in view.get("boxes", []):
@@ -208,7 +246,12 @@ def _ams(device, view):
             if state not in (1, 2):
                 continue
             index = slot["id"]
-            trays[index] = _tray(index, material_profile(slot), slot["color"])
+            profile = material_profile(slot)
+            spooler = (ids or {}).get((module, index))
+            # A Spooler preset replaces the generic one only for a confirmed, compatible reading.
+            if spooler and profile["status"] == "matched":
+                profile = dict(profile, id=spooler)
+            trays[index] = _tray(index, profile, slot["color"])
             loaded |= 1 << (module * 4 + index)
         modules |= 1 << module
         units.append(
@@ -274,10 +317,10 @@ def _storage_ready(device):
         return False
 
 
-def _status(device, view, storage):
+def _status(device, view, storage, ids=None):
     payload = {
         "command": "push_status",
-        "ams": _ams(device, view),
+        "ams": _ams(device, view, ids),
         "msg": 0,
         "sequence_id": "0",
         "support_mqtt_alive": True,
@@ -329,6 +372,8 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
             self._folder = None
             self._closed = False
             self._callbacks = {}
+            self._context = None
+            self._joined = False
 
         def get_name(self):
             return "Creality Control LAN"
@@ -349,12 +394,18 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
                 self._folder = Path(storage) if storage else None
             except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
                 self._folder = None
+            from . import VERSION
+
+            self._joined = spools.join(VERSION, self._devices())
 
         def on_unload(self):
             with self._lock:
                 self._closed = True
                 self._detach()
                 self._callbacks.clear()
+                joined, self._joined = self._joined, False
+            if joined:
+                spools.leave()
 
         def _devices(self):
             folder = self._folder
@@ -499,14 +550,17 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
                 or params.use_ssl
             ):
                 return -1
+            context = _preset_context(device)
             with self._lock:
                 if self._closed:
                     return -1
                 if self._target == device and self._selected == params.dev_id:
+                    self._context = (self._generation, context)
                     return 0
                 self._detach()
                 self._selected = params.dev_id
                 self._target = device
+                self._context = (self._generation, context)
                 if self._worker is None:
                     worker = Thread(
                         target=self._poll, daemon=True, name=AGENT_ID + "-device"
@@ -524,6 +578,7 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
             self._generation += 1
             self._target = None
             self._firmware = ""
+            self._context = None
             self._wake.set()
 
         def disconnect_printer(self):
@@ -546,6 +601,10 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
                         connected = None
                         storage = False
                     dev_id = self._selected
+                    context = self._context
+                    context = (
+                        context[1] if context and context[0] == generation else None
+                    )
                 if self._lookup(dev_id, self._devices()) != device:
                     self._emit(
                         generation, "connection", 2 if connected else 1, dev_id, ""
@@ -561,7 +620,9 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
                     if connected is not True:
                         storage = _storage_ready(device)
                         firmware = _firmware_version(device)
-                    status = _status(device, view, storage)
+                    devices = self._devices()
+                    ids = _spooler_ids(device, view, devices, self._folder, context)
+                    status = _status(device, view, storage, ids)
                 except _PROBE_ERRORS:
                     if connected is not False:
                         self._emit(
@@ -638,9 +699,15 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
                     return -1
                 generation = self._generation
                 firmware = self._firmware
-                if section == "pushing":
-                    self._wake.set()
-                    return 0
+                target = self._target
+            if section == "pushing":
+                # Orca asks on the host thread: refresh the active preset's label for Spooler presets.
+                context = _preset_context(target)
+                with self._lock:
+                    if generation == self._generation:
+                        self._context = (generation, context)
+                        self._wake.set()
+                return 0
             reply = {
                 "command": "get_version",
                 "module": [{"name": "ota", "sw_ver": firmware}] if firmware else [],

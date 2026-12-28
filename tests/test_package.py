@@ -50,8 +50,23 @@ class PackageTest(unittest.TestCase):
                     wheel.read(f"{info}/licenses/{filename}"),
                     (ROOT / filename).read_bytes(),
                 )
-            for vendor in ("Orca-UI-Foundation", "Manrope", "Vue", "RekaUI"):
+            for vendor in (
+                "Orca-UI-Foundation",
+                "Manrope",
+                "Vue",
+                "RekaUI",
+                "orca-creality-cfs-control-MIT",
+                "orca-creality-cfs-sync-MIT",
+            ):
                 self.assertTrue(wheel.read(f"{info}/licenses/{vendor}.txt"))
+            foundation = ROOT / "ui/node_modules/@orca-plugins/ui-foundation"
+            self.assertEqual(
+                wheel.read("crealitycontrol/mesh.py"),
+                (foundation / "python/slim/mesh.py").read_bytes(),
+            )
+            self.assertIn(
+                b"MIT License", wheel.read(f"{info}/licenses/Orca-UI-Foundation.txt")
+            )
             self.assertIn(
                 b"https://github.com/bloodf/crealitycontrol",
                 wheel.read(f"{info}/METADATA"),
@@ -91,8 +106,10 @@ assert page.get_name() == 'Creality Control'
 assert Path(page.get_icon()).read_bytes()[16:24] == (40).to_bytes(4, 'big') * 2
 page.post_message = lambda message: None
 page.on_load()
+assert sys.modules['orca_plugin_mesh'].entries['crealitycontrol']['printers'] == []
 html = page.get_ui()
 assert 'lang="pt-BR"' in html and 'id="app"' in html and '<script' in html
 assert '<script src=' not in html and len(html.encode()) <= 1_400_000
 page.on_unload()
+assert 'crealitycontrol' not in sys.modules['orca_plugin_mesh'].entries
 """

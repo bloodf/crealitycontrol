@@ -9,10 +9,12 @@ import TemperatureTrend from './TemperatureTrend.vue';
 type Printer = { id: string; label: string; protocol: string; port: number; camera_port: number; has_key: boolean; enabled: boolean; send_enabled?: boolean };
 type Config = { printers: Printer[]; selected: string };
 type Slot = { id: number; state?: number | null; type: string; name: string; color: string; percent: number | null;
-  profile?: { status: string; name: string; material?: string } };
+  profile?: { status: string; name: string; material?: string };
+  spool?: { id: number; name: string; grams: number | null }; spool_state?: string };
 type Status = { state: string; job: string; progress: number | null; temps: Record<string, [number | null, number | null]>;
   boxes: { id: number; connected?: boolean; temperature: number | null; humidity: number | null; slots: Slot[] }[];
   external?: Slot | null; error_code: string; actions?: string[];
+  spooler?: { state: string; age?: number; unplaced?: number };
   timing?: { elapsed_seconds: number | null; remaining_seconds: number | null; current_layer: number | null; total_layers: number | null };
   diagnostics?: { state_message: string; job_message: string; error_code: string } };
 type PrinterInfo = { model: string; hostname: string; firmware_version: string; state: string; state_message: string };
@@ -99,6 +101,9 @@ const filteredHistory = computed(() => {
   const query = historyFilter.value.trim().toLocaleLowerCase(locale.value);
   return printHistory.value?.jobs.filter(job => job.name.toLocaleLowerCase(locale.value).includes(query)) ?? [];
 });
+const spooler = computed(() => snapshot.value?.spooler?.state && snapshot.value.spooler.state !== 'absent'
+  ? snapshot.value.spooler : undefined);
+const spoolerHelp = computed(() => t('spoolerHelp').replaceAll('{name}', selected.value?.label ?? ''));
 const firmwareError = computed(() => snapshot.value?.diagnostics?.error_code || snapshot.value?.error_code);
 const locked = computed(() => busy.value || !!ticket.value);
 const confirmationWindow = 20_000;
@@ -596,6 +601,12 @@ onBeforeUnmount(() => {
             <button class="quiet" :disabled="locked" @click="checkSync">{{ t('syncCheck') }}</button>
           </div>
           <p v-if="syncStatus" class="notice" role="status">{{ t(syncStatus) }}</p>
+          <div v-if="spooler" class="spooler">
+            <p class="hint" role="status">{{ t('spooler_' + spooler.state) }}</p>
+            <p v-if="spooler.unplaced" class="hint">{{ t('spoolerUnplaced') }}</p>
+            <p class="hint wrapped">{{ spoolerHelp }}</p>
+            <p class="hint">{{ t('spoolerLimits') }}</p>
+          </div>
           <p v-if="!snapshot.boxes.length && (!snapshot.external || syncStatus)" class="hint">{{ t('noModules') }}</p>
           <section v-for="box in snapshot.boxes" :key="box.id" class="cfs">
             <div class="heading">
@@ -610,13 +621,15 @@ onBeforeUnmount(() => {
             <p v-if="!box.slots.length" class="hint">{{ t('noSlots') }}</p>
             <ul v-else class="slots">
               <li v-for="slot in box.slots" :key="slot.id">
-                <div class="slot-title"><i v-if="slot.color" :style="{ backgroundColor: slot.color }"></i>{{ t('slot') }} {{ slot.id + 1 }}</div>
+                <div class="slot-title"><i v-if="slot.color" :style="{ backgroundColor: slot.color }"></i>{{ t('slot') }} {{ slot.id + 1 }}<span v-if="spooler"> · S{{ box.id * 4 + slot.id + 1 }}</span></div>
                 <strong>{{ slot.state === 0 ? t('emptySlot') : slot.type || slot.name || t('unread') }}</strong>
                 <small v-if="slot.name && slot.name !== slot.type">{{ slot.name }}</small>
                 <small v-if="slot.profile && slot.state !== 0 && box.connected !== false">
                   {{ slot.profile.status === 'matched' ? slot.profile.name : t('profile_' + slot.profile.status) }}
                 </small>
                 <small v-if="slot.percent != null">{{ fmt(slot.percent) }}%</small>
+                <small v-if="spooler && slot.spool" class="spool">#{{ slot.spool.id }} · {{ slot.spool.name }}<template v-if="slot.spool.grams != null"> · {{ unit(slot.spool.grams, 'gram') }}</template></small>
+                <small v-else-if="spooler && slot.spool_state">{{ t('spool_' + slot.spool_state) }}</small>
               </li>
             </ul>
           </section>
@@ -887,6 +900,8 @@ figure { margin: 0; min-width: 0; }
 .viewfinder:focus-visible { outline: 2px solid var(--oui-primary); }
 .viewfinder :is(img, video) { display: block; width: 100%; max-height: 280px; object-fit: contain; }
 .viewfinder.zoomed :is(img, video) { width: 200%; max-width: none; max-height: none; }
+.spooler { display: grid; gap: 4px; }
+.slots small.spool { color: var(--oui-text); font-weight: 700; }
 .external { display: grid; gap: 5px; overflow-wrap: anywhere; }
 figcaption { margin-top: 6px; }
 dialog { margin: auto; max-width: min(420px, calc(100% - 24px)); }

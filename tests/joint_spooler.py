@@ -1,0 +1,388 @@
+"""Creality Control and the real Spooler plugin in one process, one fake OrcaSlicer and one data folder.
+
+Run by tests/test_spooler_joint.py in its own interpreter: Spooler's test loader replaces the `orca` module and
+guards the network for the whole process. SPOOLER_SRC names a Spooler checkout or `git archive` of v0.48.4.
+Spooler is the real producer: its mesh, spool_source capability, Spoolman read and profiles.json writer.
+Spoolman and the printer are fakes on loopback or in memory. Every spool and printer here is synthetic.
+"""
+
+import copy
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests" / "fixtures"
+SPOOLER_ROOT = Path(os.environ["SPOOLER_SRC"]).resolve()
+SPOOLER_VERSION = "0.48.4"
+FIRST, SECOND = "a" * 32, "b" * 32
+TARGET = "Creality K2 Pro (0.4 nozzle)"
+
+
+def load(name, path, **spec):
+    found = importlib.util.spec_from_file_location(name, path, **spec)
+    module = importlib.util.module_from_spec(found)
+    sys.modules[name] = module
+    found.loader.exec_module(module)
+    return module
+
+
+class FakeSpoolman:
+    def __init__(self):
+        self.spools = []
+        self.calls = []
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def answer(self):
+                fake.calls.append((self.command, self.path))
+                if self.command == "GET" and self.path.split("?")[0] == "/api/v1/spool":
+                    body = json.dumps(fake.spools).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def writes(self):
+        return [call for call in self.calls if call[0] != "GET"]
+
+
+def spool(sid, fid, name, material, location, remaining=650.0):
+    return {
+        "id": sid,
+        "archived": False,
+        "remaining_weight": remaining,
+        "initial_weight": 1000.0,
+        "location": location,
+        "extra": {},
+        "filament": {
+            "id": fid,
+            "name": name,
+            "material": material,
+            "color_hex": "222222",
+            "weight": 1000.0,
+            "vendor": {"name": "Generic"},
+        },
+    }
+
+
+class FakePrinter:
+    """Answers status reads only. Any other call is a failure."""
+
+    def __init__(self, view):
+        self.view = view
+        self.calls = []
+
+    def sample(self, device, authorize=None, action=None):
+        self.calls.append(("sample", device.id, authorize is not None))
+        if authorize is not None:
+            raise AssertionError("no printer command in this test")
+        return copy.deepcopy(self.view)
+
+    def __getattr__(self, name):
+        raise AssertionError("unexpected printer call: " + name)
+
+
+class JointTest(unittest.TestCase):
+    maxDiff = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="creality-joint-")).resolve()
+        cls.data = cls.tmp / "OrcaSlicer"
+        (cls.data / "system").mkdir(parents=True)
+        cls.storage = cls.data / "orca_plugins" / "plugin_data" / "crealitycontrol"
+        cls.storage.mkdir(parents=True)
+        plugin_dir = cls.data / "orca_plugins" / "spooler"
+        shutil.copytree(
+            SPOOLER_ROOT / "plugin" / "spooler",
+            plugin_dir,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        loader = load(
+            "spooler_test_loader", SPOOLER_ROOT / "tests" / "plugin_loader.py"
+        )
+        loader.install_network_guard()
+        for key in ("HOME", "APPDATA", "XDG_CONFIG_HOME"):
+            os.environ[key] = str(cls.tmp / "home")
+        cls.orca = orca = loader._stub_orca()
+        preset = types.SimpleNamespace(
+            config_value=lambda key: {
+                "printer_agent": "crealitycontrol",
+                "print_host": "10.8.0.1",
+                "printhost_port": "",
+                "printer_model": "Creality K2 Pro",
+                "nozzle_diameter": "0.4",
+            }.get(key)
+        )
+        orca.host.plugin = types.SimpleNamespace(storage=lambda: str(cls.storage))
+        orca.host.app_info = lambda: {"language": "en"}
+        orca.host.preset_bundle = lambda: types.SimpleNamespace(
+            current_printer_preset=lambda: preset
+        )
+        orca.request_permissions = lambda **values: None
+        orca.printer_agent = types.SimpleNamespace(
+            PrinterAgentBase=type("Base", (), {}),
+            AgentInfo=lambda *a: a,
+            FilamentSyncMode=types.SimpleNamespace(Subscription=object()),
+        )
+        package = load(
+            "spooler_plugin_joint",
+            plugin_dir / "__init__.py",
+            submodule_search_locations=[str(plugin_dir)],
+        )
+        cls.sp = loader.Plugin(package)
+        sys.path.insert(0, str(ROOT))
+        import crealitycontrol
+
+        cls.cc = crealitycontrol
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        self.assertEqual(self.sp.PLUGIN_VERSION, SPOOLER_VERSION)
+        self.assertEqual(Path(self.sp._orca_data_dir()), self.data)
+        self.fake = FakeSpoolman()
+        self.addCleanup(self.fake.close)
+        settings = mock.patch.object(
+            self.sp,
+            "get_settings",
+            return_value={
+                "spool_source": "spoolman",
+                "spoolman_url": self.fake.url,
+                "low_stock_grams": 100,
+            },
+        )
+        settings.start()
+        self.addCleanup(settings.stop)
+        beat = mock.patch.object(self.sp, "PEER_BEAT", 3600.0)
+        beat.start()
+        self.addCleanup(beat.stop)
+        for name in ("printers.json",):
+            (self.storage / name).write_text(
+                json.dumps(
+                    {
+                        "schema": 1,
+                        "selected": FIRST,
+                        "devices": [
+                            {
+                                "id": FIRST,
+                                "label": "Workshop K2",
+                                "host": "10.8.0.1",
+                                "protocol": "native",
+                                "port": 9999,
+                                "api_key": "",
+                                "camera_port": 0,
+                                "enabled": False,
+                                "send_enabled": False,
+                            },
+                            {
+                                "id": SECOND,
+                                "label": "Bench Hi",
+                                "host": "10.8.0.2",
+                                "protocol": "moonraker",
+                                "port": 7125,
+                                "api_key": "",
+                                "camera_port": 0,
+                                "enabled": False,
+                                "send_enabled": False,
+                            },
+                        ],
+                    }
+                )
+            )
+        raw = json.loads((FIXTURES / "multi_cfs_sample.json").read_text())
+        self.view = self.cc.protocol.native_view({"state": 0, **raw})
+        self.fake.spools = [
+            spool(11, 31, "Matte Black", "PLA", "Workshop K2 S1"),
+            spool(12, 32, "Orange", "PLA", "workshop k2  s2"),
+            spool(13, 33, "Clear", "PETG", "Workshop K2 S14"),
+            spool(14, 34, "Grey", "ABS", "Workshop K2 S5"),  # module 2 is disconnected
+            spool(15, 35, "Blue", "PLA", "Workshop K2 S9"),
+            spool(16, 36, "Blue", "PLA", "Workshop K2 S9"),  # two spools at S9
+            spool(17, 37, "Bench", "PLA", "Bench Hi S1"),
+            spool(18, 38, "Shelf", "PLA", "Shelf 3"),
+        ]
+
+    def start_spooler(self):
+        self.sp._peer.update(users=0, thread=None, stop=None)
+        self.sp.start_presence()
+        self.addCleanup(lambda: self.sp._peer["users"] and self.sp.stop_presence())
+        self.assertTrue(self.sp.get_spools(self.fake.url)["ok"])
+
+    def open_page(self):
+        page = self.cc.CrealityPage()
+        posted = []
+        page.post_message = posted.append
+        page.on_load()
+        self.addCleanup(page.on_unload)
+        printer = FakePrinter(self.view)
+        page.bridge.control.printer = printer
+        return page, posted, printer
+
+    def status(self, page, posted, device=FIRST):
+        ident = len(posted) + 100
+        page.on_message({"id": ident, "type": "status", "args": {"device": device}})
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            reply = next((m for m in posted if m.get("id") == ident), None)
+            if reply:
+                self.assertNotIn("error", reply)
+                return reply["result"]
+            time.sleep(0.01)
+        self.fail("no status reply")
+
+    def test_spooler_stock_reaches_physical_cfs_positions(self):
+        self.start_spooler()
+        page, posted, printer = self.open_page()
+        result = self.status(page, posted)
+        self.assertEqual(result["spooler"], {"state": "ok", "age": 0, "unplaced": 1})
+        shown = {
+            4 * box["id"] + slot["id"] + 1: slot
+            for box in result["boxes"]
+            for slot in box["slots"]
+        }
+        self.assertEqual(
+            shown[1]["spool"], {"id": 11, "name": "Matte Black", "grams": 650}
+        )
+        self.assertEqual(shown[2]["spool"]["id"], 12)
+        self.assertEqual(shown[14]["spool"]["id"], 13)
+        self.assertEqual(shown[9]["spool_state"], "ambiguous")
+        self.assertNotIn("spool", shown[9])
+        text = json.dumps(result)
+        for private in (self.fake.url, "Shelf", "Bench", "location", "10.8.0.1"):
+            self.assertNotIn(private, text)
+        # Spooler reads Creality Control's printers from the mesh and never binds their names elsewhere.
+        peer = self.sp._read_peer("crealitycontrol")
+        self.assertEqual(
+            sorted(name for _, name in self.sp.peer_locations(peer, "crealitycontrol")),
+            ["Bench Hi", "Workshop K2"],
+        )
+        self.assertEqual(peer["printers"], [])
+        self.assertEqual(self.fake.writes(), [])
+        self.assertEqual({call[2] for call in printer.calls}, {False})
+
+    def test_device_reports_spooler_preset_from_real_profiles(self):
+        self.start_spooler()
+        name = "Generic Matte Black @Creality K2 Pro"
+        fid = self.sp.spooler_filament_id((31, TARGET))
+        self.sp.publish_profiles(
+            {(31, TARGET): name},
+            [{"target": TARGET, "label": "Creality K2 Pro"}],
+            {name + ".json": {"filament_id": fid}},
+        )
+        agent = self.cc.agent
+        devices = self.cc.control.Store(self.storage / "printers.json").devices
+        device = devices[FIRST]
+        context = agent._preset_context(device)
+        self.assertEqual(context, ("Creality K2 Pro", "0.4"))
+        view = copy.deepcopy(self.view)
+        ids = agent._spooler_ids(device, view, devices, self.storage, context)
+        self.assertEqual(ids, {(0, 0): fid})
+        trays = agent._ams(device, view, ids)["ams"][0]["tray"]
+        self.assertEqual(
+            [t["tray_info_idx"] for t in trays],
+            [fid, "OFDSrzZ8", "OFYPdQJh", "OFY9muEs"],
+        )
+        self.assertIsNone(
+            agent._preset_context(devices[SECOND])
+        )  # the preset points at the other printer
+        self.assertEqual(
+            agent._spooler_ids(
+                device, copy.deepcopy(self.view), devices, self.storage, None
+            ),
+            {},
+        )
+
+    def test_fallback_unload_and_reload(self):
+        page, posted, _ = self.open_page()
+        self.assertEqual(self.status(page, posted)["spooler"], {"state": "absent"})
+        self.start_spooler()
+        self.assertEqual(self.status(page, posted)["spooler"]["state"], "ok")
+        self.sp.stop_presence()
+        result = self.status(page, posted)
+        self.assertEqual(result["spooler"], {"state": "absent"})
+        self.assertFalse(
+            any("spool" in s for box in result["boxes"] for s in box["slots"])
+        )
+        self.start_spooler()
+        page.on_unload()
+        self.assertIsNone(self.sp._read_peer("crealitycontrol"))
+        again, posted, _ = self.open_page()
+        self.assertIsNotNone(self.sp._read_peer("crealitycontrol"))
+        self.assertEqual(self.status(again, posted)["spooler"]["state"], "ok")
+        # Stale stock is refused: Spooler's last read is more than 120 s old.
+        with mock.patch("time.time", return_value=time.time() + 121):
+            self.assertEqual(self.status(again, posted)["spooler"]["state"], "stale")
+        self.assertEqual(
+            json.loads((self.storage / "printers.json").read_text())["selected"], FIRST
+        )
+        self.assertEqual(
+            sorted(p.name for p in self.storage.iterdir()), ["printers.json"]
+        )
+        self.assertFalse((self.data / "crealitycontrol").exists())
+        self.assertEqual(self.fake.writes(), [])
+
+    def test_other_printer_and_a_name_used_by_two_plugins(self):
+        self.start_spooler()
+        page, posted, _ = self.open_page()
+        page.on_message({"id": 1, "type": "select", "args": {"device": SECOND}})
+        deadline = time.monotonic() + 5
+        while not any(m.get("id") == 1 for m in posted) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        hi = {
+            "state": "connect",
+            "T1": {
+                "state": "connect",
+                "material_type": ["000001"] * 4,
+                "color_value": ["0FFFFFF"] * 4,
+            },
+        }
+        page.bridge.control.printer.view = self.cc.protocol.moonraker_view(
+            {"eventtime": 1, "status": {"print_stats": {"state": "standby"}, "box": hi}}
+        )
+        result = self.status(page, posted, SECOND)
+        self.assertEqual(result["boxes"][0]["slots"][0]["spool"]["id"], 17)
+        self.assertEqual(sum("spool" in s for s in result["boxes"][0]["slots"]), 1)
+        other = self.sp._mesh.Mesh("kobracontrol", "Kobra Control", "0.37.0")
+        other.join(
+            printers=[{"host": "10.8.0.9", "name": "Bench Hi", "family": "kobra-lan"}]
+        )
+        self.addCleanup(other.leave)
+        result = self.status(page, posted, SECOND)
+        self.assertEqual(result["spooler"]["state"], "collision")
+        self.assertFalse(any("spool" in s for s in result["boxes"][0]["slots"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

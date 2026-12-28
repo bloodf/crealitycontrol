@@ -1,0 +1,482 @@
+import copy
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from crealitycontrol import agent, mesh, spools
+from crealitycontrol.control import Device
+from crealitycontrol.protocol import moonraker_view, native_view
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+NAME = "Workshop K2"
+ORIGIN = "http://192.0.2.20:7912"
+
+
+def device(label=NAME, protocol="native", ident="1" * 32, host="10.8.0.1"):
+    return Device(
+        ident,
+        label,
+        host,
+        protocol,
+        9999 if protocol == "native" else 7125,
+        "",
+        0,
+        False,
+    )
+
+
+def row(
+    sid, location, material="PLA", name="Matte Black", remaining=742.4, filament=31
+):
+    return {
+        "id": sid,
+        "filament_id": filament,
+        "name": name,
+        "vendor": "Generic",
+        "material": material,
+        "colour": "111111",
+        "colours": [],
+        "remaining": remaining,
+        "initial": 1000.0,
+        "location": location,
+        "low": False,
+        "use_first": False,
+        "u1_bound": False,
+    }
+
+
+def source(rows, **values):
+    cap = {
+        "v": 1,
+        "source": "spoolman",
+        "origin": ORIGIN,
+        "gen": 3,
+        "count": len(rows),
+        "ts": time.time(),
+        "low_stock_grams": 100,
+        "rows": rows,
+        "error": "",
+    }
+    return {**cap, **values}
+
+
+def native_fixture(name):
+    raw = json.loads((FIXTURES / name).read_text())
+    return native_view(
+        {**raw.get("statusSnippet", {"state": 0}), "boxsInfo": raw["boxsInfo"]}
+    )
+
+
+# Adapted on 2026-12-28 from Ruivalim/orca-creality-cfs-sync@3bf8520a5eeb1ba5e73538cbad9262c35ebc0f71,
+# tests/test_creality_cfs_sync.py lines 61-76 (MIT, copyright 2026 Rui Valim; tests/fixtures/README.md).
+def tray(materials, colours, state="connect"):
+    return {"state": state, "material_type": materials, "color_value": colours}
+
+
+HI_BOX = {
+    "state": "connect",
+    "T1": tray(
+        ["000001", "000001", "000003", "000003"],
+        ["03DDF57", "0FFFFFF", "0000000", "0FFFFFF"],
+    ),
+    "T2": tray(["-1"] * 4, ["-1"] * 4, state="None"),
+    "T3": tray(["-1"] * 4, ["-1"] * 4, state="None"),
+    "T4": tray(["-1"] * 4, ["-1"] * 4, state="None"),
+}
+
+
+def hi_view():
+    return moonraker_view(
+        {
+            "eventtime": 100,
+            "status": {
+                "print_stats": {"state": "standby", "filename": ""},
+                "box": HI_BOX,
+            },
+        }
+    )
+
+
+def slots(view):
+    return {
+        4 * box["id"] + slot["id"] + 1: slot
+        for box in view["boxes"]
+        for slot in box["slots"]
+    }
+
+
+class SpoolsTests(unittest.TestCase):
+    def setUp(self):
+        sys.modules.pop(mesh.REGISTRY, None)
+        self.addCleanup(sys.modules.pop, mesh.REGISTRY, None)
+        self.addCleanup(spools._state.update, mesh=None, users=0)
+        self.spooler = mesh.Mesh("spooler", "Spooler", "0.48.4")
+        self.addCleanup(self.spooler.leave)
+        self.devices = {d.id: d for d in (device(),)}
+
+    def publish(self, rows, **values):
+        self.spooler.join(
+            caps={"spool_source": source(rows, **values), "stock": {"v": 1}}
+        )
+
+    def matched(self, view, target=None, devices=None):
+        target = target or device()
+        return spools.match(
+            view, target, devices or {target.id: target}, spools.read_source()
+        )
+
+    def test_multiple_modules_use_physical_positions_without_renumbering(self):
+        view = native_fixture("multi_cfs_sample.json")
+        # Module 2 is disconnected in the sample: S5..S8 are never shifted onto modules 3 and 4.
+        self.publish(
+            [
+                row(1, "workshop  k2 s1"),
+                row(2, "WORKSHOP K2 S9"),
+                row(3, "Workshop K2 S13", "ASA"),
+                row(4, "Workshop K2 S5"),
+                row(5, "Workshop K2 S14", "PETG"),
+            ]
+        )
+        summary, accepted = self.matched(view)
+        found = slots(view)
+        self.assertEqual(summary, {"state": "ok", "age": 0, "unplaced": 1})
+        self.assertEqual(
+            found[1]["spool"], {"id": 1, "name": "Matte Black", "grams": 742}
+        )
+        self.assertEqual(found[9]["spool"]["id"], 2)
+        self.assertEqual(found[13]["spool"]["id"], 3)
+        self.assertEqual(found[14]["spool"]["id"], 5)
+        self.assertEqual(sorted(accepted), [(0, 0), (2, 0), (3, 0), (3, 1)])
+        self.assertNotIn(5, found)
+
+    def test_k2_pro_sample_and_creality_hi_reply(self):
+        view = native_fixture("k2pro_box_sample.json")
+        self.publish([row(7, "Workshop K2 S1"), row(8, "Workshop K2 S4", "PETG")])
+        self.matched(view)
+        self.assertEqual(
+            [slots(view)[n].get("spool", {}).get("id") for n in (1, 4)], [7, 8]
+        )
+        hi = hi_view()
+        self.publish(
+            [
+                row(9, "Workshop K2 S2"),
+                row(10, "Workshop K2 S3", "PETG"),
+                row(11, "Workshop K2 S5"),
+            ]
+        )
+        summary, _ = self.matched(hi, device(protocol="moonraker"))
+        self.assertEqual(
+            [slots(hi)[n].get("spool", {}).get("id") for n in (2, 3)], [9, 10]
+        )
+        self.assertEqual(summary["unplaced"], 1)
+
+    def test_refused_readings_never_show_a_spool(self):
+        view = native_fixture("multi_cfs_sample.json")
+        view["boxes"][1]["slots"][1]["state"] = None  # S10
+        view["boxes"][2]["connected"] = False  # S13..S16
+        self.publish(
+            [
+                row(1, "Workshop K2 S1"),
+                row(2, "Workshop K2 S1"),  # two spools, one slot
+                row(3, "Workshop K2 S2"),
+                row(3, "Workshop K2 S2"),  # one ID listed twice
+                row(4, "Workshop K2 S11"),  # empty slot
+                row(5, "Workshop K2 S10"),  # uncertain reading
+                row(6, "Workshop K2 S3", "ABS"),  # printer reports PETG
+                row(7, "Workshop K2 S13"),  # unconfirmed module
+                row(8, "Workshop K2 S0"),
+                row(9, "Workshop K2 S17"),
+                row(10, "Workshop K2 S01"),
+                row(11, "Workshop K2  S4 extra"),
+                row(12, "Other K2 S4"),
+                row(13, "Workshop K2S4"),
+            ]
+        )
+        self.matched(view)
+        found = slots(view)
+        states = {n: found[n].get("spool_state") for n in (1, 2, 11, 10, 3, 13)}
+        self.assertEqual(
+            states,
+            {
+                1: "ambiguous",
+                2: "duplicate",
+                11: "empty",
+                10: "uncertain",
+                3: "mismatch",
+                13: "module",
+            },
+        )
+        self.assertFalse(any("spool" in slot for slot in found.values()))
+
+    def test_partial_module_report_is_refused(self):
+        view = native_fixture("k2pro_box_sample.json")
+        del view["boxes"][0]["slots"][2]
+        self.publish([row(1, "Workshop K2 S1")])
+        self.matched(view)
+        self.assertEqual(slots(view)[1]["spool_state"], "partial")
+
+    def test_source_states(self):
+        now = time.time()
+        cases = [
+            ({}, "ok"),
+            ({"ts": now - 121}, "stale"),
+            ({"ts": now + 30}, "stale"),
+            ({"ts": 0}, "waiting"),
+            ({"source": "bambu"}, "not_spoolman"),
+            ({"origin": "http://user:secret@192.0.2.20"}, "invalid"),
+            ({"origin": ""}, "invalid"),
+            ({"gen": True}, "invalid"),
+            ({"error": "refused"}, "error"),
+            ({"count": 5}, "incompatible"),
+        ]
+        for values, state in cases:
+            with self.subTest(values=values):
+                self.publish([row(1, "Workshop K2 S1")], **values)
+                self.assertEqual(spools.read_source(now)["state"], state)
+        self.spooler.join(caps={"spool_source": {**source([]), "rows": "x"}})
+        self.assertEqual(spools.read_source(now)["state"], "incompatible")
+        self.publish([row(n, "") for n in range(1, spools.ROWS_MAX + 1)])
+        self.assertEqual(spools.read_source(now)["state"], "partial")
+        self.spooler.join(caps={"spool_source": {**source([]), "v": 2}})
+        self.assertEqual(spools.read_source(now)["state"], "newer")
+        self.spooler.join(caps={"stock": {"v": 1}})
+        self.assertEqual(spools.read_source(now)["state"], "update")
+        self.publish([])
+        self.spooler.clock = lambda: now - 61
+        self.spooler.touch()
+        self.assertEqual(spools.read_source(now)["state"], "stopped")
+        self.spooler.leave()
+        self.assertEqual(spools.read_source(now)["state"], "absent")
+
+    def test_session_change_drops_the_old_key(self):
+        self.publish([row(1, "Workshop K2 S1")])
+        first = spools.read_source()["key"]
+        self.spooler.leave()
+        self.spooler = mesh.Mesh("spooler", "Spooler", "0.48.4")
+        self.publish([row(1, "Workshop K2 S1")], gen=4)
+        self.assertNotEqual(spools.read_source()["key"], first)
+
+    def test_name_collisions_disable_matching(self):
+        view = native_fixture("k2pro_box_sample.json")
+        self.publish([row(1, "Workshop K2 S1")])
+        twin = device("workshop  K2", ident="2" * 32, host="10.8.0.2")
+        own = device()
+        summary, accepted = self.matched(view, own, {own.id: own, twin.id: twin})
+        self.assertEqual((summary["state"], accepted), ("collision", {}))
+        self.assertNotIn("spool", slots(view)[1])
+        kobra = mesh.Mesh("kobracontrol", "Kobra Control", "0.37.0")
+        kobra.join(
+            printers=[
+                {
+                    "host": "10.8.0.9",
+                    "name": "x",
+                    "link_name": "Workshop K2",
+                    "family": "kobra-lan",
+                }
+            ]
+        )
+        self.addCleanup(kobra.leave)
+        view = native_fixture("k2pro_box_sample.json")
+        self.assertEqual(self.matched(view)[0]["state"], "collision")
+        self.assertNotIn("spool", slots(view)[1])
+
+    def test_page_data_has_no_location_origin_or_catalog(self):
+        view = native_fixture("k2pro_box_sample.json")
+        secret = row(1, "Workshop K2 S1", name="Black\x07" + "x" * 200, remaining="742")
+        self.publish([secret] + [row(n, "Shelf") for n in range(2, 50)])
+        summary, _ = self.matched(view)
+        text = json.dumps([summary, view])
+        for value in (ORIGIN, "Shelf", "location", "filament_id", "colour", "vendor"):
+            self.assertNotIn(value, text)
+        self.assertEqual(
+            slots(view)[1]["spool"],
+            {"id": 1, "name": "Black" + "x" * 74, "grams": None},
+        )
+
+    def test_join_publishes_saved_printers_and_leave_reload_are_clean(self):
+        moon = device("Bench", "moonraker", "2" * 32, "10.8.0.2")
+        self.assertTrue(spools.join("0.1.0", {moon.id: moon}))
+        self.assertTrue(spools.join("0.1.0", {}))
+        entry = self.spooler.entry("crealitycontrol")
+        self.assertEqual(
+            entry["printers"],
+            [
+                {
+                    "host": "10.8.0.2:7125",
+                    "name": "Bench",
+                    "link_name": "Bench",
+                    "family": "creality-moonraker",
+                }
+            ],
+        )
+        self.assertEqual(entry["caps"], {})
+        spools.publish(self.devices)
+        self.assertEqual(
+            self.spooler.entry("crealitycontrol")["printers"][0]["family"],
+            "creality-lan",
+        )
+        beat = spools._state["mesh"]._beat
+        session = entry["session"]
+        spools.leave()
+        self.assertIsNotNone(self.spooler.entry("crealitycontrol"))
+        spools.leave()
+        self.assertIsNone(self.spooler.entry("crealitycontrol"))
+        beat.join(2)
+        self.assertFalse(beat.is_alive())
+        spools.leave()
+        self.assertEqual(spools._state["users"], 0)
+        self.assertTrue(spools.join("0.1.0", {}))
+        self.assertNotEqual(self.spooler.entry("crealitycontrol")["session"], session)
+        spools.leave()
+
+    def test_profiles_pick_spool_then_filament_for_the_exact_label(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp)
+            (data / "system").mkdir()
+            storage = data / "orca_plugins" / "plugin_data" / "crealitycontrol"
+            storage.mkdir(parents=True)
+            (data / "spooler").mkdir()
+            started = time.time() - 10
+            doc = {
+                "version": 1,
+                "updated": int(time.time()),
+                "filaments": {
+                    "31": {
+                        "Creality K2 Pro 0.4": "_local/spooler/Black 0.4",
+                        "Creality K2 Pro 0.6": "_local/spooler/Black 0.6",
+                    },
+                    "32": {"Creality K2 Pro": "_local/spooler/White"},
+                    "33": {
+                        "Creality K2 Pro": "_local/spooler/Red",
+                        "creality k2 pro": "_local/spooler/Other",
+                    },
+                    "34": {"Creality K2 Pro": "Not Spooler"},
+                },
+                "spools": {"5": {"Creality K2 Pro 0.4": "_local/spooler/Spool 5"}},
+                "ids": {
+                    "_local/spooler/Black 0.4": "SPA1",
+                    "_local/spooler/Black 0.6": "SPA2",
+                    "_local/spooler/White": "SPB",
+                    "_local/spooler/Red": "SPC",
+                    "_local/spooler/Spool 5": "SPS5",
+                    "Not Spooler": "SPD",
+                },
+            }
+            (data / "spooler" / "profiles.json").write_text(json.dumps(doc))
+            profiles = spools.read_profiles(storage, started)
+            context = ("Creality  K2 Pro", "0.4")
+            self.assertEqual(
+                spools.tray_id(profiles, 5, row(5, "", filament=31), context), "SPS5"
+            )
+            self.assertEqual(
+                spools.tray_id(profiles, 6, row(6, "", filament=31), context), "SPA1"
+            )
+            self.assertEqual(
+                spools.tray_id(
+                    profiles, 6, row(6, "", filament=31), ("Creality K2 Pro", "0.8")
+                ),
+                "",
+            )
+            self.assertEqual(
+                spools.tray_id(profiles, 6, row(6, "", filament=32), context), "SPB"
+            )
+            self.assertEqual(
+                spools.tray_id(
+                    profiles, 6, row(6, "", filament=32), ("Creality K2", "0.4")
+                ),
+                "",
+            )
+            self.assertEqual(
+                spools.tray_id(profiles, 6, row(6, "", filament=33), context), ""
+            )
+            self.assertEqual(
+                spools.tray_id(profiles, 6, row(6, "", filament=34), context), ""
+            )
+            self.assertEqual(
+                spools.tray_id(profiles, 6, row(6, "", filament=None), context), ""
+            )
+            self.assertIsNone(
+                spools.read_profiles(storage, time.time() + 60)
+            )  # from an earlier Spooler run
+            self.assertIsNone(spools.read_profiles(storage, None))
+            (data / "spooler" / "profiles.json").write_text(
+                json.dumps({**doc, "version": 2})
+            )
+            self.assertIsNone(spools.read_profiles(storage, started))
+            (data / "spooler" / "profiles.json").write_text("{")
+            self.assertIsNone(spools.read_profiles(storage, started))
+            (data / "system").rmdir()
+            self.assertIsNone(spools.read_profiles(storage, started))
+
+    def test_device_reports_spooler_preset_only_for_a_confirmed_slot(self):
+        view = native_fixture("k2pro_box_sample.json")
+        view["boxes"][0]["slots"][1]["color"] = ""
+        target = device()
+        ams = agent._ams(target, copy.deepcopy(view), {(0, 0): "SPA1", (0, 1): "SPB"})
+        trays = ams["ams"][0]["tray"]
+        self.assertEqual(
+            [t["tray_info_idx"] for t in trays], ["SPA1", "", "OFYPdQJh", "OFYPdQJh"]
+        )
+        self.assertEqual(trays[0]["tray_type"], "PLA")
+        generic = agent._ams(target, copy.deepcopy(view))["ams"][0]["tray"]
+        self.assertEqual(generic[0]["tray_info_idx"], "OFesA6rF")
+
+    def test_spooler_ids_fall_back_to_generic_without_profiles_or_context(self):
+        view = native_fixture("k2pro_box_sample.json")
+        self.publish([row(1, "Workshop K2 S1")])
+        target = device()
+        self.assertEqual(
+            agent._spooler_ids(
+                target, copy.deepcopy(view), {target.id: target}, None, ("K2", "0.4")
+            ),
+            {},
+        )
+        self.assertEqual(
+            agent._spooler_ids(
+                target, copy.deepcopy(view), {target.id: target}, None, None
+            ),
+            {},
+        )
+
+    def test_unexpected_spooler_data_keeps_status_and_generic_profiles(self):
+        view = native_fixture("k2pro_box_sample.json")
+        self.publish([row(1, "Workshop K2 S1")])
+        target = device()
+        with patch.object(spools, "match", side_effect=KeyError("boom")):
+            self.assertEqual(
+                agent._spooler_ids(
+                    target, view, {target.id: target}, None, ("K2", "0.4")
+                ),
+                {},
+            )
+
+    def test_preset_context_requires_the_bound_preset(self):
+        target = device()
+        preset = SimpleNamespace(
+            config_value=lambda key: {
+                "printer_agent": "crealitycontrol",
+                "print_host": "10.8.0.1",
+                "printhost_port": "",
+                "printer_model": " Creality  K2 Pro ",
+                "nozzle_diameter": "0.4,0.4",
+            }.get(key)
+        )
+        host = SimpleNamespace(
+            host=SimpleNamespace(
+                preset_bundle=lambda: SimpleNamespace(
+                    current_printer_preset=lambda: preset
+                )
+            )
+        )
+        with patch.object(agent, "orca", host):
+            self.assertEqual(agent._preset_context(target), ("Creality K2 Pro", "0.4"))
+            self.assertIsNone(agent._preset_context(device(host="10.8.0.5")))
+
+
+if __name__ == "__main__":
+    unittest.main()

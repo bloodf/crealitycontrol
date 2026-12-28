@@ -72,6 +72,20 @@ class CameraTest(unittest.TestCase):
         self.response.read.assert_called_once_with(camera.REPLY_LIMIT + 1)
         self.client.close.assert_called_once()
 
+    def test_dtls_role_and_fingerprint_survive_in_both_directions(self):
+        fingerprint = "a=fingerprint:sha-256 " + ":".join(["AB"] * 32)
+        for offer, role in (
+            (o, "a=setup:" + r) for o in (True, False) for r in ("active", "passive")
+        ):
+            base = OFFER if offer else ANSWER
+            lines = (
+                base + role + "\r\n" + fingerprint + "\r\n" + candidate(HOST)
+            ).splitlines()
+            with self.subTest(offer=offer, role=role):
+                sdp = camera._lan_sdp(lines, HOST, offer=offer).splitlines()
+                self.assertIn(role, sdp)
+                self.assertIn(fingerprint, sdp)
+
     def test_json_response_and_normalized_connection_addresses(self):
         data = ANSWER.replace("0.0.0.0", OTHER) + f"a=rtcp:9 IN IP4 {OTHER}\r\n"
         self.response.read.return_value = body(data + candidate(HOST))

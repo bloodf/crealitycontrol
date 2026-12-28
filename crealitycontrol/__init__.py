@@ -4,7 +4,7 @@ from pathlib import Path
 from pkgutil import get_data
 from threading import Lock, Thread
 
-from . import agent, project
+from . import agent, project, spools
 from .control import Control, Device, Store
 from .protocol import Fault
 
@@ -66,6 +66,22 @@ class PageBridge:
     def close(self):
         self.control.closed.set()
 
+    def spooler_view(self, result, args):
+        """Spooler's spools at this view's CFS positions, read from memory for the printer still selected."""
+        devices = self.control.store.devices
+        device = devices.get(args.get("device"))
+        if device is None or device.id != self.control.store.selected:
+            return {"state": "target"}
+        try:
+            summary, _ = spools.match(result, device, devices, spools.read_source())
+        except Exception:  # noqa: BLE001 - another plugin's data must never break status.
+            for box in result.get("boxes", []):
+                for slot in box["slots"]:
+                    slot.pop("spool", None)
+                    slot.pop("spool_state", None)
+            return {"state": "invalid"}
+        return summary
+
     def receive(self, message):
         if self.control.closed.is_set() or not isinstance(message, dict):
             return
@@ -120,6 +136,9 @@ class PageBridge:
                     for box in result.get("boxes", []):
                         for slot in box["slots"]:
                             slot["profile"] = agent.material_profile(slot)
+                    result["spooler"] = self.spooler_view(result, args)
+                elif kind in ("save", "remove"):
+                    spools.publish(self.control.store.devices)
             except Fault as exc:
                 values = {"error": str(exc)}
             except PermissionError:
@@ -182,6 +201,7 @@ if orca is not None:
 
         def on_load(self):
             self.bridge = None
+            self.joined = False
             try:
                 directory = orca.host.plugin.storage()
             except (AttributeError, OSError, RuntimeError, ValueError, TypeError):
@@ -190,11 +210,15 @@ if orca is not None:
             try:
                 self.bridge = PageBridge(self.post_message, Control(Store(path)))
             except Fault:
-                pass
+                return
+            self.joined = spools.join(VERSION, self.bridge.control.store.devices)
 
         def on_unload(self):
             if getattr(self, "bridge", None):
                 self.bridge.close()
+            if getattr(self, "joined", False):
+                self.joined = False
+                spools.leave()
 
         def on_message(self, data):
             bridge = getattr(self, "bridge", None)

@@ -173,7 +173,10 @@ class HistoryTests(unittest.TestCase):
                 self.assertEqual(replies[2]["error"], "busy")
                 send(3, "status", first)
                 self.assertTrue(answered[3].wait(2))
-                self.assertEqual(replies[3]["result"], {"state": "idle"})
+                self.assertEqual(
+                    replies[3]["result"],
+                    {"state": "idle", "spooler": {"state": "absent"}},
+                )
                 send(4, "select", second)
                 self.assertTrue(answered[4].wait(2))
                 self.assertEqual(replies[4]["result"]["selected"], second)

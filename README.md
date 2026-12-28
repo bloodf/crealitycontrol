@@ -23,9 +23,11 @@ npm ci --ignore-scripts
 npm run build
 cd ..
 python3 scripts/build.py
-python3 -m unittest discover -s tests -v
+SPOOLER_SRC=/path/to/spooler-v0.48.4 python3 -m unittest discover -s tests -v
 npm --prefix ui run test:page
 ```
+
+`SPOOLER_SRC` names a checkout or `git archive` of [Spooler v0.48.4](https://github.com/bloodf/spooler/tree/v0.48.4) for the joint test. The test fails without it. CI checks out that exact commit in a separate folder.
 
 In the OrcaSlicer plugin manager, choose **Install local plugin** and select `dist/crealitycontrol_any.whl`. Enable the plugin. Open **Creality Control**. The checksum is in `dist/SHA256SUMS`. The wheel includes the offline Vue page and third-party licenses. The plugin uses the Python standard library and the OrcaSlicer API at runtime.
 
@@ -82,6 +84,12 @@ Choose **Check sync setup** to compare the active preset's agent, IP and port wi
 The agent reports slots from a connected CFS unit on native LAN or a supported Creality Hi Moonraker setup for [manual filament sync](docs/device.md#filament-sync). When you use **Synchronize filament list from AMS**, verify each position, color and profile in OrcaSlicer before slicing. An empty or unknown slot can receive a default profile from the slicer.
 
 For **Moonraker only**, enable **Allow G-code transfer** under **Settings** for the intended printer. Restart OrcaSlicer and authorize access to its temporary sliced files. Explicit **Send** stores the selected plate under a new name in `gcodes`. It does not start or queue a print. Transfer is independent of pause, resume and cancel. After a timeout or cancellation, inspect the file list before sending again. Native Creality LAN transfer and **Print** remain unavailable. See [setup and workflow comparison](docs/device.md) and [firmware evidence](docs/compatibility.md).
+
+## Spooler spools in CFS positions
+
+With [Spooler](https://github.com/bloodf/spooler) running in the same OrcaSlicer, the CFS panel shows the Spoolman spool number, name and remaining grams for each physical position. Set the spool’s **Location** in Spoolman to the printer name and position, such as `Workshop K2 S1`. Unit 1 uses S1 to S4, unit 2 S5 to S8, unit 3 S9 to S12 and unit 4 S13 to S16. The printer name must be unique in Spoolman and across plugins. Spooler has no CFS support of its own. The external spool is not matched.
+
+The match is read only and is never made by color or material. Stale, ambiguous, partial or conflicting readings hide the spool. With the Device tab, a matched spool can report Spooler’s own preset when its printer label matches the active preset exactly. See [Spooler spools in CFS positions](docs/spooler.md) for setup and hardware limits.
 
 ## Local storage and verification
 

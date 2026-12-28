@@ -23,9 +23,11 @@ npm ci --ignore-scripts
 npm run build
 cd ..
 python3 scripts/build.py
-python3 -m unittest discover -s tests -v
+SPOOLER_SRC=/caminho/para/spooler-v0.48.4 python3 -m unittest discover -s tests -v
 npm --prefix ui run test:page
 ```
+
+`SPOOLER_SRC` aponta para uma cópia ou um `git archive` do [Spooler v0.48.4](https://github.com/bloodf/spooler/tree/v0.48.4) usado no teste conjunto. Sem ele, o teste falha. A CI baixa esse commit exato numa pasta separada.
 
 No gerenciador de plugins do OrcaSlicer, escolha **Instalar plugin local** e selecione `dist/crealitycontrol_any.whl`. Ative o plugin e abra **Creality Control**. A soma de verificação fica em `dist/SHA256SUMS`. O pacote inclui a interface Vue e as licenças de terceiros. A execução usa a biblioteca padrão do Python e a API do OrcaSlicer.
 
@@ -86,6 +88,12 @@ Use **Verificar sincronização** para comparar agente, IP e porta do perfil ati
 O agente informa os slots do CFS pela rede local ou pela extensão do Moonraker na Creality Hi para a [sincronização manual de filamentos](docs/device.md#filament-sync). Ao usar **Sincronizar lista de filamentos do AMS**, confira cada posição, cor e perfil antes de fatiar. O fatiador pode atribuir um perfil padrão a um slot vazio ou desconhecido.
 
 Somente no **Moonraker**, ative **Permitir envio de G-code** para a impressora desejada em **Configurações**. Reinicie o OrcaSlicer e autorize a leitura dos arquivos temporários de fatiamento. **Enviar** grava a mesa escolhida com um nome novo em `gcodes`, sem iniciar nem enfileirar a impressão. Essa permissão independe dos comandos de pausa, retomada e cancelamento. Se o envio expirar ou for cancelado, confira a lista de arquivos antes de repetir. O envio pela conexão Creality LAN e o comando **Imprimir** continuam indisponíveis. Consulte a [comparação com outros plugins](docs/device.md) e os [limites por firmware](docs/compatibility.md).
+
+## Carretéis do Spooler nas posições do CFS
+
+Com o [Spooler](https://github.com/bloodf/spooler) aberto no mesmo OrcaSlicer, o painel do CFS mostra o número, o nome e os gramas restantes do carretel do Spoolman em cada posição física. No Spoolman, defina a **Localização** do carretel com o nome da impressora e a posição, como `Oficina K2 S1`. A unidade 1 usa S1 a S4, a 2 S5 a S8, a 3 S9 a S12 e a 4 S13 a S16. O nome da impressora deve ser único no Spoolman e entre os plugins. O Spooler não tem suporte próprio ao CFS. O carretel externo não é associado.
+
+A associação é somente leitura e nunca usa cor ou material. Leituras antigas, ambíguas, parciais ou conflitantes ocultam o carretel. Com a aba Dispositivo, um carretel associado pode informar o perfil criado pelo Spooler quando o rótulo da impressora corresponde exatamente ao perfil ativo. Veja [Spooler spools in CFS positions](docs/spooler.md) para a configuração e os limites de hardware.
 
 ## Armazenamento local
 

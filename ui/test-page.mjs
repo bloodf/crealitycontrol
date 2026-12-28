@@ -113,7 +113,8 @@ try {
                 { id: 0, state: 1, name: '', type: 'PETG', color: '#4477ee', percent: 65, profile: { status: 'matched', name: 'Generic PETG @System', material: 'PETG' } },
                 { id: 1, state: 2, name: 'ABS', type: 'PLA', color: '#eeeeee', percent: 80, profile: { status: 'conflict' } },
                 { id: 3, state: 0, name: '', type: '', color: '', percent: null }
-              ] }, ...(window.extraBoxes || [])],
+              ].map(slot => ({ ...slot, ...window.spoolerView?.slots?.[slot.id] })) }, ...(window.extraBoxes || [])],
+              spooler: window.spoolerView?.summary ?? { state: 'absent' },
               external: printer.protocol === 'native' ? { state: 1, type: 'TPU', name: 'TPU 95A', color: '#eedd77', percent: 77 } : null,
               timing: { elapsed_seconds: elapsed, remaining_seconds: remaining, current_layer: 4, total_layers: 24 },
               diagnostics: { state_message: 'Stepper sensors ready', job_message: 'Layer change', error_code: '42' },
@@ -226,6 +227,28 @@ try {
   await page.getByText('CFS unit 1', { exact: true }).waitFor();
   await page.getByText('Empty', { exact: true }).waitFor();
   assert.equal(await page.locator('.cfs li').last().locator('i, small').count(), 0);
+  assert.equal(await page.locator('.spooler').count(), 0);
+  assert.equal(await page.locator('.cfs .slot-title').filter({ hasText: 'S1' }).count(), 0);
+  await page.evaluate(() => {
+    window.spoolerView = { summary: { state: 'ok', age: 3, unplaced: 1 }, slots: {
+      0: { spool: { id: 12, name: 'Matte Black', grams: 742 } }, 1: { spool_state: 'mismatch' } } };
+  });
+  await page.clock.runFor(5_020);
+  await page.getByText('#12 · Matte Black · 742 g', { exact: true }).waitFor();
+  await page.getByText('Spool hidden: its material differs from the slot reading.').waitFor();
+  await page.getByText(/Spooler stock from Spoolman\. Read only/).waitFor();
+  await page.getByText('Some spools name a position this printer did not report.').waitFor();
+  await page.getByText(/“Bench printer S1” to “Bench printer S16”.*must be unique in Spoolman.*external spool is not matched/).waitFor();
+  assert.equal(await page.locator('.cfs .slot-title').first().textContent(), 'Slot 1 · S1');
+  assert.equal(await page.locator('.cfs .slot-title').last().textContent(), 'Slot 4 · S4');
+  await page.evaluate(() => { window.spoolerView = { summary: { state: 'stale', age: 400 } }; });
+  await page.clock.runFor(5_020);
+  await page.getByText(/more than 2 minutes old/).waitFor();
+  assert.equal(await page.getByText('#12 · Matte Black · 742 g').count(), 0);
+  assert.equal(await page.getByText(/Spool hidden/).count(), 0);
+  await page.evaluate(() => { window.spoolerView = undefined; });
+  await page.clock.runFor(5_020);
+  await page.locator('.spooler').waitFor({ state: 'detached' });
   await page.getByText('4 / 24', { exact: true }).waitFor();
   await page.getByText('Stepper sensors ready', { exact: true }).waitFor();
   await page.getByText('Printer error 42', { exact: true }).waitFor();
@@ -536,6 +559,17 @@ try {
   await page.getByText('Carretel externo', { exact: true }).waitFor();
   await page.getByText('Término previsto', { exact: true }).waitFor();
   await page.getByText(/Nome e tipo divergem/).waitFor();
+  await page.evaluate(() => {
+    window.spoolerView = { summary: { state: 'ok', age: 1, unplaced: 0 }, slots: {
+      0: { spool: { id: 123456, name: 'Filamento com um nome muito longo que precisa quebrar em telas estreitas', grams: 1000 } },
+      1: { spool_state: 'ambiguous' } } };
+  });
+  await page.clock.runFor(5_020);
+  await page.getByText(/#123456 · Filamento com um nome muito longo/).waitFor();
+  await page.getByText('Carretel oculto: vários carretéis usam esta localização.').waitFor();
+  await page.getByText(/Localização dele no Spoolman como “Bench printer S1”.*único no Spoolman/).waitFor();
+  assert.equal(await noOverflow(), true);
+  await page.evaluate(() => { window.spoolerView = undefined; });
   await button('Verificar sincronização').click();
   await page.getByText(/O perfil ativo corresponde a esta impressora/).waitFor();
   await page.evaluate(() => { window.RTCPeerConnection = undefined; });
@@ -568,7 +602,7 @@ try {
   assert.equal(await noOverflow(), true);
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
-  console.log('Offline Chrome passed. Verified en and pt-BR, dark/light at 320 px, command and setting rollbacks, read-only history, details and project filaments, and opt-in camera lifetime.');
+  console.log('Offline Chrome passed. Verified en and pt-BR, dark/light at 320 px, command and setting rollbacks, read-only history, details and project filaments, Spooler spools by CFS position, and opt-in camera lifetime.');
 } finally {
   await browser.close();
 }

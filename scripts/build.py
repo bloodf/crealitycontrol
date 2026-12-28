@@ -29,6 +29,14 @@ def build():
     if len(page) > 1_400_000:
         raise SystemExit("Offline page exceeds the WebView message budget.")
     info = f"{PACKAGE}-{version}.dist-info"
+    vendor = ROOT / "ui" / "node_modules" / "@orca-plugins" / "ui-foundation"
+    # The plugin mesh is Orca UI Foundation's generated python/slim/mesh.py, byte for byte.
+    if (SRC / "mesh.py").read_bytes() != (
+        vendor / "python" / "slim" / "mesh.py"
+    ).read_bytes():
+        raise SystemExit(
+            "crealitycontrol/mesh.py differs from the installed Orca UI Foundation."
+        )
     files = {
         f"{PACKAGE}/{path.name}": path.read_bytes() for path in sorted(SRC.glob("*.py"))
     }
@@ -50,12 +58,14 @@ def build():
     files[f"{info}/top_level.txt"] = PACKAGE.encode() + b"\n"
     for name in ("LICENSE", "NOTICE.md"):
         files[f"{info}/licenses/{name}"] = (ROOT / name).read_bytes()
-    vendor = ROOT / "ui" / "node_modules" / "@orca-plugins" / "ui-foundation"
     files[f"{info}/licenses/Orca-UI-Foundation.txt"] = (vendor / "LICENSE").read_bytes()
     notices = sorted((vendor / "licenses").glob("*.txt"))
     if len(notices) < 12:
         raise SystemExit("Incomplete UI notices. Run npm ci --ignore-scripts in ui/.")
     for path in notices:
+        files[f"{info}/licenses/{path.name}"] = path.read_bytes()
+    # MIT test data adapted from other projects, credited in NOTICE.md.
+    for path in sorted((ROOT / "tests" / "fixtures" / "licenses").glob("*.txt")):
         files[f"{info}/licenses/{path.name}"] = path.read_bytes()
 
     manifest = io.StringIO()
