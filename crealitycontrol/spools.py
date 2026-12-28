@@ -15,10 +15,16 @@ Adapted on 2026-12-28 by Heitor Ramon Ribeiro (bloodf) from GPL-3.0-only code:
 - Kobra Control, https://github.com/bloodf/kobracontrol at 3dfc5e9: src/kobracontrol/spooler_bridge.py
   (profiles_problem, profile_lookup, _label_lookup, tray_filament_id).
 - Flashforge Control, https://github.com/bloodf/flashforgecontrol at 529cf9b: src/flashforgecontrol/spools.py
-  (FIRST_SOURCE and the Spooler version check in Reader.snapshot), added 2026-12-28.
+  (FIRST_SOURCE and the Spooler version check in Reader.snapshot), added 2026-12-28; and at 052c9ca: the
+  colour veto (DELTA_E_NEAR in _check) and the rule that a printer label of the model alone never counts
+  (tray_ids), added later on 2026-12-28.
+- Orca UI Foundation v6.1.1, https://github.com/bloodf/orca-ui-foundation, python/slim/filmatch.py, MIT,
+  Copyright (c) 2026 bloodf: norm_colour, to_lab, ciede2000 and delta_e, copied through Flashforge Control.
 Changes: only the mesh capability is read (no presence or stock files, no Spooler settings); positions
 are Creality CFS S1-S16; every uncertain, stale, partial, duplicated or ambiguous reading is refused
-instead of guessed; a preset id is reported only for the exact printer label of the active preset.
+instead of guessed; colour only refuses a spool whose every declared colour is far from the slot's, and
+a missing or malformed colour is no evidence; a preset id is reported only for the exact "<model>
+<nozzle>" printer label of the active preset.
 """
 
 import json
@@ -205,6 +211,122 @@ def _other_names():
     return names
 
 
+# --- Copied unchanged on 2026-12-28 from Flashforge Control at 052c9ca, src/flashforgecontrol/spools.py, which
+# copied it from Orca UI Foundation v6.1.1 python/slim/filmatch.py: norm_colour, to_lab, ciede2000, delta_e ---
+# MIT License
+#
+# Copyright (c) 2026 bloodf
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+DELTA_E_UNKNOWN = 1000.0
+DELTA_E_NEAR = 15.0
+
+
+def norm_colour(value):
+    m = re.fullmatch(r"#?([0-9a-fA-F]{6})([0-9a-fA-F]{2})?", str(value or "").strip())
+    return "#" + m.group(1).upper() if m else None
+
+
+def to_lab(value):
+    hex_ = norm_colour(value)
+    if not hex_:
+        return None
+
+    def linear(c):
+        c /= 255.0
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (linear(int(hex_[i:i + 2], 16)) for i in (1, 3, 5))
+    x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047
+    y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b
+    z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883
+
+    def f(t):
+        return t ** (1 / 3) if t > 216 / 24389 else (24389 / 27 * t + 16) / 116
+    fx, fy, fz = f(x), f(y), f(z)
+    return 116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)
+
+
+def ciede2000(lab1, lab2):
+    L1, a1, b1 = lab1
+    L2, a2, b2 = lab2
+    if not all(map(math.isfinite, (L1, a1, b1, L2, a2, b2))):
+        return DELTA_E_UNKNOWN
+    c_bar = (math.hypot(a1, b1) + math.hypot(a2, b2)) / 2
+    g = 0.5 * (1 - math.sqrt(c_bar ** 7 / (c_bar ** 7 + 25 ** 7)))
+    a1p, a2p = a1 * (1 + g), a2 * (1 + g)
+    c1p, c2p = math.hypot(a1p, b1), math.hypot(a2p, b2)
+    h1p = math.degrees(math.atan2(b1, a1p)) % 360 if c1p else 0.0
+    h2p = math.degrees(math.atan2(b2, a2p)) % 360 if c2p else 0.0
+    dl, dc = L2 - L1, c2p - c1p
+    dh = 0.0
+    if c1p * c2p:
+        dh = h2p - h1p
+        if dh > 180:
+            dh -= 360
+        elif dh < -180:
+            dh += 360
+    dH = 2 * math.sqrt(c1p * c2p) * math.sin(math.radians(dh) / 2)
+    l_bar, cp_bar = (L1 + L2) / 2, (c1p + c2p) / 2
+    if not c1p * c2p:
+        h_bar = h1p + h2p
+    elif abs(h1p - h2p) <= 180:
+        h_bar = (h1p + h2p) / 2
+    else:
+        h_bar = (h1p + h2p + 360) / 2 if h1p + h2p < 360 else (h1p + h2p - 360) / 2
+    t = (1 - 0.17 * math.cos(math.radians(h_bar - 30)) + 0.24 * math.cos(math.radians(2 * h_bar))
+         + 0.32 * math.cos(math.radians(3 * h_bar + 6)) - 0.20 * math.cos(math.radians(4 * h_bar - 63)))
+    sl = 1 + 0.015 * (l_bar - 50) ** 2 / math.sqrt(20 + (l_bar - 50) ** 2)
+    sc = 1 + 0.045 * cp_bar
+    sh = 1 + 0.015 * cp_bar * t
+    rt = -2 * math.sqrt(cp_bar ** 7 / (cp_bar ** 7 + 25 ** 7)) * math.sin(math.radians(60 * math.exp(-((h_bar - 275) / 25) ** 2)))
+    return math.sqrt((dl / sl) ** 2 + (dc / sc) ** 2 + (dH / sh) ** 2 + rt * (dc / sc) * (dH / sh))
+
+
+def delta_e(a, b):
+    la, lb = to_lab(a), to_lab(b)
+    if la is None or lb is None:
+        return DELTA_E_UNKNOWN
+    return ciede2000(la, lb)
+
+
+# --- End of the code copied from Orca UI Foundation ---
+
+
+def _colour_far(slot_colour, row):
+    """True only when the slot colour and every colour the spool declares are valid and all are far apart.
+
+    Colour never picks a spool and a near colour proves nothing: it only vetoes. Nothing to compare (the
+    firmware sent no colour, or the spool has none) or a malformed value is no evidence, so it never vetoes."""
+    extra = row.get("colours")
+    declared = [row.get("colour"), *(extra if isinstance(extra, list) else ())]
+    declared = [c for c in declared if c not in ("", None)]
+    if not norm_colour(slot_colour) or not declared:
+        return False
+    return all(
+        isinstance(c, str)
+        and norm_colour(c)
+        and delta_e(slot_colour, c) > DELTA_E_NEAR
+        for c in declared
+    )
+
+
 def _family(text):
     found = re.match(r"[A-Z]+", text.strip().upper()) if isinstance(text, str) else None
     return found[0] if found else ""
@@ -272,6 +394,8 @@ def match(view, device, devices, source):
                 and _family(slot.get("type")) != _family(row.get("material"))
             ):
                 problem = "mismatch"
+            elif _colour_far(slot.get("color"), row):
+                problem = "colour"
             else:
                 slot["spool"] = _public(sid, row)
                 accepted[(box["id"], slot["id"])] = (sid, row)
@@ -314,28 +438,25 @@ def read_profiles(storage, started):
 
 
 def _label_lookup(entry, model, nozzle):
-    if not isinstance(entry, dict):
+    """The one preset an entry names for exactly "<model> <nozzle>", else "".
+
+    Spooler labels a printer by its model alone when it knows one preset of that model; that label, the
+    preset name and "ids" carry no nozzle size, so a model-only label never counts (as in Flashforge
+    Control's tray_ids)."""
+    if not isinstance(entry, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in entry.items()
+    ):
         return ""
-    names = {
-        location_key(k): v
-        for k, v in entry.items()
-        if isinstance(k, str) and isinstance(v, str)
-    }
-    if len(names) != len(entry):
+    model, nozzle = location_key(model), location_key(nozzle)
+    if not model or not nozzle:
         return ""
-    want = location_key(model)
-    if not want:
-        return ""
-    exact = names.get(f"{want} {location_key(nozzle)}") if nozzle else None
-    if exact:
-        return exact
-    if names.get(want) and not any(key.startswith(want + " ") for key in names):
-        return names[want]
-    return ""
+    want = f"{model} {nozzle}"
+    found = {v for k, v in entry.items() if v and location_key(k) == want}
+    return found.pop() if len(found) == 1 else ""
 
 
 def tray_id(profiles, sid, row, context):
-    """The filament_id of Spooler's preset for this spool on the active printer label, else ""."""
+    """The filament_id of Spooler's preset for this spool on the active "<model> <nozzle>" label, else ""."""
     if not profiles or not context:
         return ""
     model, nozzle = context

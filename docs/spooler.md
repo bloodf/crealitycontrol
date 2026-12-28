@@ -29,6 +29,18 @@ Creality Control hides the spool instead of guessing when:
 - Two spools use the same location, or Spooler lists one spool twice.
 - The unit connection is unconfirmed, the unit reports only some slots, the slot is empty or its reading is unconfirmed.
 - The spool material and the material the printer reports start with different families, such as PLA and PETG.
+- The spool’s color is clearly different from the color the printer reports. See [Colors](#colors).
+
+## Colors
+
+Color only hides a spool. It never chooses one, never moves a spool to another position and never counts as proof that the right spool is loaded. Creality Control compares colors with the rule Flashforge Control uses: CIEDE2000 above 15 means clearly different.
+
+- The printer’s color comes from the slot reading. The native LAN CFS report uses `#0RRGGBB`, and Creality Hi on Moonraker reports `0RRGGBB`. Both become `#RRGGBB`.
+- The spool’s color is Spoolman’s filament color as Spooler shares it, `RRGGBB` or `RRGGBBAA`. The alpha (transparency) digits are ignored, so a clear or translucent spool is compared by its RGB value.
+- A multicolor spool lists several colors. It is hidden only when every one of them is clearly different from the slot.
+- A spool with no color, a color that is not 6 or 8 hexadecimal digits, or a slot whose firmware sent no usable color, has nothing to compare. The spool is still matched by location and material, as before. Without a slot color, the Device tab keeps the slot without a preset.
+
+For example, a grey `#808080` spool whose location names a slot that reports purple `#7A2BD0` is hidden with “Spool hidden: its color is clearly different from the slot reading.”, and the Device tab keeps the Generic profile for that slot. Two spools of the same material and similar color that swap positions are not detected. Only the location you set, or RFID on the printer, can tell them apart.
 
 The page receives only the spool number, name and remaining grams for matched slots. It never receives the Spoolman address, other spools or locations.
 
@@ -41,10 +53,11 @@ Inside the same OrcaSlicer, Creality Control joins the in-memory plugin mesh as 
 With the optional [Device tab](device.md#connect-a-saved-printer), the agent can report the filament preset Spooler made for a matched spool, so **Synchronize filament list from AMS** loads it instead of the Generic profile. It uses `<OrcaSlicer data folder>/spooler/profiles.json`, version 1, written by the running Spooler. The spool’s own preset is used first, then its filament’s preset, then the preset ID Spooler lists. This applies only when:
 
 - the active printer preset selects Creality Control LAN for this printer’s address;
-- Spooler’s printer label for that preset matches the printer model, or the model and first nozzle size, without ambiguity;
+- Spooler’s printer label for that preset is exactly the printer model and the first nozzle size, such as `Creality Hi 0.4`, and names one preset;
+- the spool is shown in the CFS panel for that slot, so the location, material and color checks above passed;
 - the slot also has a confirmed Generic material and color.
 
-Otherwise the Generic profile stays. Creality Control never reads Spooler’s settings and never edits presets or Keep Slots Synced.
+Otherwise the Generic profile stays. Spooler 0.48.4 adds the nozzle size to its label only when it knows two or more printer presets of the same model. With a single preset, the label is the model alone, such as `Creality Hi`. Neither that label, the preset name nor the preset ID in `profiles.json` says which nozzle the preset was made for, so Creality Control keeps the Generic profile rather than risk a preset made for another nozzle. Flashforge Control does the same. Creality Control reads the active preset again each time OrcaSlicer asks for a full status update (`pushall`), so a nozzle change takes effect without reconnecting. Creality Control never reads Spooler’s settings and never edits presets or Keep Slots Synced.
 
 ## Hardware limits
 
@@ -52,4 +65,4 @@ This feature was tested with simulated printers, published CFS samples and the r
 
 ## Credits
 
-The mesh client is Orca UI Foundation v6.1.1 `python/slim/mesh.py` (MIT). The reader and preset lookup were adapted on 2026-12-28 from U1 Control, Spooler, Kobra Control and Flashforge Control (GPL-3.0-only). Test samples come from jordyke20’s orca-creality-cfs-control and Rui Valim’s orca-creality-cfs-sync (MIT). See [NOTICE.md](../NOTICE.md) and [test fixtures](../tests/fixtures/README.md).
+The mesh client is Orca UI Foundation v6.1.1 `python/slim/mesh.py` (MIT). The reader and preset lookup were adapted on 2026-12-28 from U1 Control, Spooler, Kobra Control and Flashforge Control (GPL-3.0-only). The color check and the rule that a model-only label never counts come from Flashforge Control at 052c9ca. The color functions (`norm_colour`, `to_lab`, `ciede2000`, `delta_e`) were copied through it from Orca UI Foundation v6.1.1 `python/slim/filmatch.py` (MIT). Test samples come from jordyke20’s orca-creality-cfs-control and Rui Valim’s orca-creality-cfs-sync (MIT). See [NOTICE.md](../NOTICE.md) and [test fixtures](../tests/fixtures/README.md).

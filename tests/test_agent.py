@@ -708,6 +708,35 @@ class AgentTests(unittest.TestCase):
         self.files.assert_not_called()
         self.transfer.send.assert_not_called()
 
+    def test_pushall_rereads_the_active_preset_for_spooler_presets(self):
+        updates = queue.Queue()
+        self.agent.set_on_local_message_fn(
+            lambda dev_id, raw: updates.put(json.loads(raw))
+        )
+        contexts = [("Creality Hi", "0.4"), ("Creality Hi", "0.6")]
+        seen = []
+
+        def spooler_ids(device, view, devices, folder, context):
+            seen.append(context)
+            return {}
+
+        with (
+            patch.object(self.module, "_probe", return_value=self.view),
+            patch.object(self.module, "_preset_context", side_effect=contexts),
+            patch.object(self.module, "_spooler_ids", side_effect=spooler_ids),
+        ):
+            self.assertEqual(self.connect(), 0)
+            self.assertIn("print", updates.get(timeout=2))
+            self.assertEqual(
+                self.agent.send_message_to_printer(
+                    FIRST, '{"pushing":{"command":"pushall"}}', 0, 0
+                ),
+                0,
+            )
+            self.assertIn("print", updates.get(timeout=2))
+        self.assertEqual(seen[0], contexts[0])
+        self.assertEqual(seen[-1], contexts[1])
+
     def test_orca_automatic_lan_commands_use_only_status(self):
         updates = queue.Queue()
         self.agent.set_on_local_message_fn(

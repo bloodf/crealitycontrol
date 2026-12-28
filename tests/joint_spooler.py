@@ -75,7 +75,7 @@ class FakeSpoolman:
         return [call for call in self.calls if call[0] != "GET"]
 
 
-def spool(sid, fid, name, material, location, remaining=650.0):
+def spool(sid, fid, name, material, location, colour, remaining=650.0):
     return {
         "id": sid,
         "archived": False,
@@ -87,11 +87,43 @@ def spool(sid, fid, name, material, location, remaining=650.0):
             "id": fid,
             "name": name,
             "material": material,
-            "color_hex": "222222",
+            "color_hex": colour,
             "weight": 1000.0,
             "vendor": {"name": "Generic"},
         },
     }
+
+
+def printer_presets(*nozzles):
+    """Spooler's view of the printer presets: a Creality K2 Pro system preset per nozzle, each behind a user
+    preset with its own host, the first one selected. Spooler's target_printers() labels them."""
+    presets, users = [], []
+    for n, nozzle in enumerate(nozzles):
+        name = f"Creality K2 Pro ({nozzle} nozzle)"
+        values = {"printer_model": "Creality K2 Pro", "nozzle_diameter": nozzle}
+        presets.append(
+            types.SimpleNamespace(
+                name=name, is_system=True, is_visible=True, config_value=values.get
+            )
+        )
+        values = {"inherits": name, "print_host": f"10.8.0.{n + 1}", "host_type": ""}
+        users.append(
+            types.SimpleNamespace(
+                name="My " + name,
+                is_system=False,
+                is_visible=True,
+                is_user=lambda: True,
+                config_value=values.get,
+            )
+        )
+    every = presets + users
+    printers = types.SimpleNamespace(
+        size=lambda: len(every),
+        preset=every.__getitem__,
+        find_preset=lambda name: next((p for p in every if p.name == name), None),
+        selected_preset=lambda: users[0],
+    )
+    return types.SimpleNamespace(printers=printers)
 
 
 class FakePrinter:
@@ -224,14 +256,15 @@ class JointTest(unittest.TestCase):
         raw = json.loads((FIXTURES / "multi_cfs_sample.json").read_text())
         self.view = self.cc.protocol.native_view({"state": 0, **raw})
         self.fake.spools = [
-            spool(11, 31, "Matte Black", "PLA", "Workshop K2 S1"),
-            spool(12, 32, "Orange", "PLA", "workshop k2  s2"),
-            spool(13, 33, "Clear", "PETG", "Workshop K2 S14"),
-            spool(14, 34, "Grey", "ABS", "Workshop K2 S5"),  # module 2 is disconnected
-            spool(15, 35, "Blue", "PLA", "Workshop K2 S9"),
-            spool(16, 36, "Blue", "PLA", "Workshop K2 S9"),  # two spools at S9
-            spool(17, 37, "Bench", "PLA", "Bench Hi S1"),
-            spool(18, 38, "Shelf", "PLA", "Shelf 3"),
+            # Colours are the ones the sample reports at each position (#0RRGGBB on the K2).
+            spool(11, 31, "Matte Black", "PLA", "Workshop K2 S1", "FF5500"),
+            spool(12, 32, "Orange", "PLA", "workshop k2  s2", "00AA55"),
+            spool(13, 33, "Clear", "PETG", "Workshop K2 S14", "00FF00"),
+            spool(14, 34, "Grey", "ABS", "Workshop K2 S5", "808080"),  # unit 2 is off
+            spool(15, 35, "Blue", "PLA", "Workshop K2 S9", "FFFFFF"),
+            spool(16, 36, "Blue", "PLA", "Workshop K2 S9", "FFFFFF"),  # two at S9
+            spool(17, 37, "Bench", "PLA", "Bench Hi S1", "FFFFFF"),
+            spool(18, 38, "Shelf", "PLA", "Shelf 3", "222222"),
         ]
 
     def start_spooler(self):
@@ -296,10 +329,12 @@ class JointTest(unittest.TestCase):
         self.start_spooler()
         name = "Generic Matte Black @Creality K2 Pro"
         fid = self.sp.spooler_filament_id((31, TARGET))
+        # Spooler names the nozzle only when it knows two presets of the model.
+        printers = self.sp.target_printers(printer_presets("0.4", "0.6"))
+        labels = {p["target"]: p["label"] for p in printers}
+        self.assertEqual(labels[TARGET], "Creality K2 Pro 0.4")
         self.sp.publish_profiles(
-            {(31, TARGET): name},
-            [{"target": TARGET, "label": "Creality K2 Pro"}],
-            {name + ".json": {"filament_id": fid}},
+            {(31, TARGET): name}, printers, {name + ".json": {"filament_id": fid}}
         )
         agent = self.cc.agent
         devices = self.cc.control.Store(self.storage / "printers.json").devices
@@ -323,6 +358,22 @@ class JointTest(unittest.TestCase):
             ),
             {},
         )
+        # One K2 Pro preset: the label is the model alone and proves no nozzle, so Generic stays.
+        printers = self.sp.target_printers(printer_presets("0.4"))
+        self.assertEqual(printers[0]["label"], "Creality K2 Pro")
+        self.sp.publish_profiles(
+            {(31, TARGET): name}, printers, {name + ".json": {"filament_id": fid}}
+        )
+        profiles = json.loads((self.data / "spooler" / "profiles.json").read_text())
+        self.assertEqual(
+            profiles["filaments"], {"31": {"Creality K2 Pro": "_local/spooler/" + name}}
+        )
+        view = copy.deepcopy(self.view)
+        self.assertEqual(
+            agent._spooler_ids(device, view, devices, self.storage, context), {}
+        )
+        trays = agent._ams(device, view)["ams"][0]["tray"]
+        self.assertEqual(trays[0]["tray_info_idx"], "OFDSrzZ8")
 
     def test_fallback_unload_and_reload(self):
         page, posted, _ = self.open_page()

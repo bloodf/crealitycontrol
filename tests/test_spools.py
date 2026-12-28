@@ -31,7 +31,14 @@ def device(label=NAME, protocol="native", ident="1" * 32, host="10.8.0.1"):
 
 
 def row(
-    sid, location, material="PLA", name="Matte Black", remaining=742.4, filament=31
+    sid,
+    location,
+    material="PLA",
+    name="Matte Black",
+    remaining=742.4,
+    filament=31,
+    colour="111111",
+    colours=(),
 ):
     return {
         "id": sid,
@@ -39,8 +46,8 @@ def row(
         "name": name,
         "vendor": "Generic",
         "material": material,
-        "colour": "111111",
-        "colours": [],
+        "colour": colour,
+        "colours": list(colours),
         "remaining": remaining,
         "initial": 1000.0,
         "location": location,
@@ -135,11 +142,11 @@ class SpoolsTests(unittest.TestCase):
         # Module 2 is disconnected in the sample: S5..S8 are never shifted onto modules 3 and 4.
         self.publish(
             [
-                row(1, "workshop  k2 s1"),
-                row(2, "WORKSHOP K2 S9"),
-                row(3, "Workshop K2 S13", "ASA"),
+                row(1, "workshop  k2 s1", colour="FF5500"),
+                row(2, "WORKSHOP K2 S9", colour="FFFFFF"),
+                row(3, "Workshop K2 S13", "ASA", colour="2244AA"),
                 row(4, "Workshop K2 S5"),
-                row(5, "Workshop K2 S14", "PETG"),
+                row(5, "Workshop K2 S14", "PETG", colour="00FF00"),
             ]
         )
         summary, accepted = self.matched(view)
@@ -156,7 +163,12 @@ class SpoolsTests(unittest.TestCase):
 
     def test_k2_pro_sample_and_creality_hi_reply(self):
         view = native_fixture("k2pro_box_sample.json")
-        self.publish([row(7, "Workshop K2 S1"), row(8, "Workshop K2 S4", "PETG")])
+        self.publish(
+            [
+                row(7, "Workshop K2 S1", colour="F7B30F"),
+                row(8, "Workshop K2 S4", "PETG", colour="000000"),
+            ]
+        )
         self.matched(view)
         self.assertEqual(
             [slots(view)[n].get("spool", {}).get("id") for n in (1, 4)], [7, 8]
@@ -164,8 +176,8 @@ class SpoolsTests(unittest.TestCase):
         hi = hi_view()
         self.publish(
             [
-                row(9, "Workshop K2 S2"),
-                row(10, "Workshop K2 S3", "PETG"),
+                row(9, "Workshop K2 S2", colour="FFFFFF"),
+                row(10, "Workshop K2 S3", "PETG", colour="000000"),
                 row(11, "Workshop K2 S5"),
             ]
         )
@@ -310,7 +322,13 @@ class SpoolsTests(unittest.TestCase):
 
     def test_page_data_has_no_location_origin_or_catalog(self):
         view = native_fixture("k2pro_box_sample.json")
-        secret = row(1, "Workshop K2 S1", name="Black\x07" + "x" * 200, remaining="742")
+        secret = row(
+            1,
+            "Workshop K2 S1",
+            name="Black\x07" + "x" * 200,
+            remaining="742",
+            colour="F7B30F",
+        )
         self.publish([secret] + [row(n, "Shelf") for n in range(2, 50)])
         summary, _ = self.matched(view)
         text = json.dumps([summary, view])
@@ -405,9 +423,17 @@ class SpoolsTests(unittest.TestCase):
                 ),
                 "",
             )
-            self.assertEqual(
-                spools.tray_id(profiles, 6, row(6, "", filament=32), context), "SPB"
-            )
+            # "Creality K2 Pro" alone does not name the nozzle: Generic stays, for any nozzle.
+            for nozzle in ("0.4", "0.6", ""):
+                self.assertEqual(
+                    spools.tray_id(
+                        profiles,
+                        6,
+                        row(6, "", filament=32),
+                        ("Creality K2 Pro", nozzle),
+                    ),
+                    "",
+                )
             self.assertEqual(
                 spools.tray_id(
                     profiles, 6, row(6, "", filament=32), ("Creality K2", "0.4")
@@ -499,6 +525,170 @@ class SpoolsTests(unittest.TestCase):
         with patch.object(agent, "orca", host):
             self.assertEqual(agent._preset_context(target), ("Creality K2 Pro", "0.4"))
             self.assertIsNone(agent._preset_context(device(host="10.8.0.5")))
+
+    def write_profiles(self, temp, doc):
+        data = Path(temp)
+        (data / "system").mkdir(exist_ok=True)
+        storage = data / "orca_plugins" / "plugin_data" / "crealitycontrol"
+        storage.mkdir(parents=True, exist_ok=True)
+        (data / "spooler").mkdir(exist_ok=True)
+        (data / "spooler" / "profiles.json").write_text(json.dumps(doc))
+        return storage
+
+    def test_model_only_label_never_proves_the_nozzle(self):
+        # Spooler 0.48.4 labels a printer by its model alone when it knows one preset of that model
+        # (filament_profiles.target_printers). The label, the preset name and "ids" carry no nozzle size.
+        doc = {
+            "version": 1,
+            "updated": int(time.time()),
+            "filaments": {
+                "41": {"Creality Hi": "_local/spooler/Hi Grey"},
+                "42": {
+                    "Creality Hi 0.4": "_local/spooler/Hi Red 0.4",
+                    "Creality Hi 0.6": "_local/spooler/Hi Red 0.6",
+                },
+                "43": {
+                    "Creality Hi 0.4": "_local/spooler/A",
+                    "creality  hi 0.4": "_local/spooler/B",
+                },
+            },
+            "spools": {"81": {"Creality Hi": "_local/spooler/Spool 81"}},
+            "ids": {
+                "_local/spooler/Hi Grey": "SPHG",
+                "_local/spooler/Hi Red 0.4": "SPR4",
+                "_local/spooler/Hi Red 0.6": "SPR6",
+                "_local/spooler/A": "SPA",
+                "_local/spooler/B": "SPB",
+                "_local/spooler/Spool 81": "SPHIF81A",
+            },
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            profiles = spools.read_profiles(self.write_profiles(temp, doc), 0)
+        for nozzle in ("0.4", "0.6", ""):
+            with self.subTest(nozzle=nozzle):
+                context = ("Creality Hi", nozzle)
+                self.assertEqual(
+                    spools.tray_id(profiles, 81, row(81, "", filament=41), context), ""
+                )
+                self.assertEqual(
+                    spools.tray_id(profiles, 82, row(82, "", filament=43), context), ""
+                )
+        hi = ("Creality Hi", "0.4"), ("Creality Hi", "0.6")
+        self.assertEqual(
+            [spools.tray_id(profiles, 82, row(82, "", filament=42), c) for c in hi],
+            ["SPR4", "SPR6"],
+        )
+
+    def test_colour_only_vetoes_a_clearly_different_spool(self):
+        # Creality Hi on Moonraker reports 0RRGGBB codes. S1 reads PLA #7A2BD0 (purple).
+        box = copy.deepcopy(HI_BOX)
+        box["T1"]["color_value"][0] = "07A2BD0"
+        hi = moonraker_view(
+            {
+                "eventtime": 1,
+                "status": {"print_stats": {"state": "standby"}, "box": box},
+            }
+        )
+        self.publish(
+            [
+                row(1, "Workshop K2 S1", colour="808080"),  # grey spool, purple slot
+                row(
+                    2, "Workshop K2 S2", colour="F4F4F4"
+                ),  # near white: not proof, not vetoed
+                row(3, "Workshop K2 S3", "PETG", colour="00000080"),  # alpha ignored
+                row(
+                    4, "Workshop K2 S4", "PETG", colour="", colours=["FF0000", "FFFFFF"]
+                ),
+            ]
+        )
+        _, accepted = self.matched(hi, device(protocol="moonraker"))
+        found = slots(hi)
+        self.assertEqual(found[1]["spool_state"], "colour")
+        self.assertNotIn("spool", found[1])
+        self.assertEqual([found[n]["spool"]["id"] for n in (2, 3, 4)], [2, 3, 4])
+        self.assertEqual(sorted(accepted), [(0, 1), (0, 2), (0, 3)])
+
+        cases = [
+            ("", [], True),  # no declared colour: nothing to compare
+            ("zz", [], True),  # malformed: no evidence either way
+            ("#12345", [], True),
+            (
+                "",
+                ["FF0000", "0000FF"],
+                False,
+            ),  # multicolour, every colour far from white
+            ("", ["FF0000", 808080], True),  # a non-text entry is not evidence
+            ("#FFFFFF", [], True),
+            ("FFFFFF00", [], True),  # fully transparent alpha still compares RGB
+            ("7A2BD0", [], False),
+        ]
+        for colour, colours, shown in cases:
+            with self.subTest(colour=colour, colours=colours):
+                hi = moonraker_view(
+                    {
+                        "eventtime": 1,
+                        "status": {"print_stats": {"state": "standby"}, "box": HI_BOX},
+                    }
+                )
+                self.publish([row(2, "Workshop K2 S2", colour=colour, colours=colours)])
+                self.matched(hi, device(protocol="moonraker"))
+                slot = slots(hi)[2]
+                self.assertEqual("spool" in slot, shown)
+                self.assertEqual(slot.get("spool_state"), None if shown else "colour")
+
+    def test_missing_slot_colour_keeps_the_material_match(self):
+        # The firmware sent no usable colour (a 1-element vector): the colour check is unsupported there,
+        # so the spool still shows by material, and the Device tab keeps no preset without a colour.
+        box = copy.deepcopy(HI_BOX)
+        box["T1"]["color_value"] = ["07A2BD0"]
+        hi = moonraker_view(
+            {
+                "eventtime": 1,
+                "status": {"print_stats": {"state": "standby"}, "box": box},
+            }
+        )
+        self.publish([row(1, "Workshop K2 S1", colour="808080")])
+        moon = device(protocol="moonraker")
+        self.matched(hi, moon)
+        self.assertEqual(slots(hi)[1]["spool"]["id"], 1)
+        tray = agent._ams(moon, hi, {(0, 0): "SPHIF81A"})["ams"][0]["tray"][0]
+        self.assertEqual(tray["tray_info_idx"], "")
+
+    def test_native_codes_and_device_tab_share_the_colour_decision(self):
+        # Native K2 CFS reports #0RRGGBB: S1 #FF5500 (PLA), S2 #00AA55 (PLA).
+        view = native_fixture("multi_cfs_sample.json")
+        self.publish(
+            [
+                row(1, "Workshop K2 S1", colour="FF5500", filament=51),
+                row(2, "Workshop K2 S2", colour="7A2BD0", filament=52),
+            ]
+        )
+        doc = {
+            "version": 1,
+            "updated": int(time.time()) + 1,
+            "filaments": {
+                "51": {"Creality K2 Pro 0.4": "_local/spooler/Orange"},
+                "52": {"Creality K2 Pro 0.4": "_local/spooler/Purple"},
+            },
+            "ids": {"_local/spooler/Orange": "SPOR", "_local/spooler/Purple": "SPPU"},
+        }
+        target = device()
+        with tempfile.TemporaryDirectory() as temp:
+            storage = self.write_profiles(temp, doc)
+            ids = agent._spooler_ids(
+                target,
+                copy.deepcopy(view),
+                {target.id: target},
+                storage,
+                ("Creality K2 Pro", "0.4"),
+            )
+        self.matched(view)
+        self.assertEqual(slots(view)[1]["spool"]["id"], 1)
+        self.assertEqual(slots(view)[2]["spool_state"], "colour")
+        self.assertEqual(ids, {(0, 0): "SPOR"})
+        trays = agent._ams(target, view, ids)["ams"][0]["tray"]
+        self.assertEqual(trays[0]["tray_info_idx"], "SPOR")
+        self.assertNotEqual(trays[1]["tray_info_idx"], "SPPU")
 
 
 if __name__ == "__main__":

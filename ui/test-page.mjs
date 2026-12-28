@@ -291,6 +291,10 @@ try {
   assert.equal(await page.locator('.cfs .slot-title').first().textContent(), 'Slot 1 · S1');
   assert.equal(await page.locator('.cfs .slot-title').last().textContent(), 'Slot 4 · S4');
   await spoolLayout('Creality Hyper PLA Graphite Grey');
+  await page.evaluate(() => { window.spoolerView.slots[1] = { spool_state: 'colour' }; });
+  await page.clock.runFor(5_020);
+  await page.getByText('Spool hidden: its color is clearly different from the slot reading.').waitFor();
+  assert.equal(await page.getByText('Spool hidden: its material differs from the slot reading.').count(), 0);
   await page.evaluate(() => { window.spoolerView = { summary: { state: 'stale', age: 400 } }; });
   await page.clock.runFor(5_020);
   await page.getByText(/more than 2 minutes old/).waitFor();
@@ -621,6 +625,10 @@ try {
   await page.getByText(/Localização dele no Spoolman como “Bench printer S1”.*único no Spoolman/).waitFor();
   assert.equal(await noOverflow(), true);
   await spoolLayout('Creality Hyper PLA Cinza Grafite');
+  await page.evaluate(() => { window.spoolerView.slots[1] = { spool_state: 'colour' }; });
+  await page.clock.runFor(5_020);
+  await page.getByText('Carretel oculto: a cor é claramente diferente da leitura da posição.').waitFor();
+  assert.equal(await noOverflow(), true);
   assert.equal(await page.locator('.cfs .slot-title').first().textContent(), 'Posição 1 · S1');
   await page.evaluate(() => { window.spoolerView = undefined; });
   await button('Verificar sincronização').click();

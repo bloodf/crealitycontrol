@@ -89,7 +89,7 @@ For **Moonraker only**, enable **Allow G-code transfer** under **Settings** for 
 
 With [Spooler](https://github.com/bloodf/spooler) running in the same OrcaSlicer, the CFS panel shows the Spoolman spool number, name and remaining grams for each physical position. Set the spool’s **Location** in Spoolman to the printer name and position, such as `Workshop K2 S1`. Unit 1 uses S1 to S4, unit 2 S5 to S8, unit 3 S9 to S12 and unit 4 S13 to S16. The printer name must be unique in Spoolman and across plugins. Spooler has no CFS support of its own. The external spool is not matched.
 
-The match is read only and is never made by color or material. Stale, ambiguous, partial or conflicting readings hide the spool. With the Device tab, a matched spool can report Spooler’s own preset when its printer label matches the active preset exactly. See [Spooler spools in CFS positions](docs/spooler.md) for setup and hardware limits.
+The match is read only and is never made by color or material. Stale, ambiguous, partial or conflicting readings hide the spool, and so does a material family or color clearly different from the slot reading. With the Device tab, a matched spool can report Spooler’s own preset when Spooler’s printer label names the active preset’s model and nozzle size exactly. See [Spooler spools in CFS positions](docs/spooler.md) for setup and hardware limits.
 
 ## Local storage and verification
 

@@ -93,7 +93,7 @@ Somente no **Moonraker**, ative **Permitir envio de G-code** para a impressora d
 
 Com o [Spooler](https://github.com/bloodf/spooler) aberto no mesmo OrcaSlicer, o painel do CFS mostra o número, o nome e os gramas restantes do carretel do Spoolman em cada posição física. No Spoolman, defina a **Localização** do carretel com o nome da impressora e a posição, como `Oficina K2 S1`. A unidade 1 usa S1 a S4, a 2 S5 a S8, a 3 S9 a S12 e a 4 S13 a S16. O nome da impressora deve ser único no Spoolman e entre os plugins. O Spooler não tem suporte próprio ao CFS. O carretel externo não é associado.
 
-A associação é somente leitura e nunca usa cor ou material. Leituras antigas, ambíguas, parciais ou conflitantes ocultam o carretel. Com a aba Dispositivo, um carretel associado pode informar o perfil criado pelo Spooler quando o rótulo da impressora corresponde exatamente ao perfil ativo. Veja [Spooler spools in CFS positions](docs/spooler.md) para a configuração e os limites de hardware.
+A associação é somente leitura e nunca usa cor ou material. Leituras antigas, ambíguas, parciais ou conflitantes ocultam o carretel, assim como uma família de material ou uma cor claramente diferente da leitura da posição. Com a aba Dispositivo, um carretel associado pode informar o perfil criado pelo Spooler quando o rótulo de impressora do Spooler traz exatamente o modelo e o diâmetro do bico do perfil ativo. Veja [Spooler spools in CFS positions](docs/spooler.md) para a configuração e os limites de hardware.
 
 ## Armazenamento local
 
