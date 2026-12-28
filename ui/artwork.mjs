@@ -74,7 +74,11 @@ async function dashboard(colorScheme, lang, scene = "overview") {
     problems.push(route.request().url());
     return route.abort();
   });
-  await page.addInitScript(() => {
+  await page.clock.install();
+  await page.addInitScript((showCfs) => {
+    let reading = 0;
+    const nozzle = [208, 210, 211, 209, 208, 209, 210, 211, 210, 209, 209, 210];
+    const bed = [59, 59, 60, 60, 60, 61, 61, 60, 59, 59, 60, 60];
     let receive;
     const job = "mounting-bracket.gcode";
     window.orca = {
@@ -83,17 +87,20 @@ async function dashboard(colorScheme, lang, scene = "overview") {
       },
       postMessage(m) {
         let result;
+        const i = reading % nozzle.length;
+        if (m.type === "status") reading++;
         if (m.type === "config")
           result = {
             printers: [
               {
                 id: "one",
-                label: "K1 Max + CFS",
+                label: showCfs ? "K2 Pro + CFS" : "K1 Max",
                 protocol: "native",
                 port: 9999,
                 camera_port: 8080,
                 has_key: false,
                 enabled: true,
+                send_enabled: false,
               },
             ],
             selected: "one",
@@ -103,10 +110,12 @@ async function dashboard(colorScheme, lang, scene = "overview") {
             state: "printing",
             job,
             progress: 68,
-            temps: { nozzle: [209, 210], bed: [60, 60], chamber: [36, null] },
+            temps: { nozzle: [nozzle[i], 210], bed: [bed[i], 60], chamber: [36, null] },
+            timing: { elapsed_seconds: 5230, remaining_seconds: 2460, current_layer: 408, total_layers: 600 },
+            diagnostics: { state_message: "", job_message: "", error_code: "" },
             error_code: "",
             actions: ["pause", "cancel"],
-            boxes: [
+            boxes: showCfs ? [
               {
                 id: 0,
                 temperature: 26,
@@ -121,12 +130,21 @@ async function dashboard(colorScheme, lang, scene = "overview") {
                   }),
                 ),
               },
-            ],
+            ] : [],
+          };
+        else if (m.type === "project")
+          result = {
+            status: "ok",
+            slots: ["#159387", "#e4decc", "#ff984a", "#626589"].map((color, i) => ({
+              slot: i + 1,
+              material: i === 1 ? "PLA Matte" : "PLA",
+              color,
+            })),
           };
         else if (m.type === "prepare")
           result = {
             token: "sample",
-            label: "K1 Max + CFS",
+            label: "K1 Max",
             job,
             action: m.args.action,
           };
@@ -134,13 +152,23 @@ async function dashboard(colorScheme, lang, scene = "overview") {
         queueMicrotask(() => receive({ type: "reply", id: m.id, result }));
       },
     };
-  });
+  }, scene === "slots");
   await page.goto("http://example.test/");
   await page.waitForFunction(
     (theme) => document.documentElement.dataset.orcaUiTheme === theme,
     colorScheme,
   );
-  await page.locator(".slots").waitFor();
+  await page.locator(".panel.job .progress").waitFor();
+  if (scene === "overview") {
+    for (let i = 1; i < 12; i++) await page.clock.fastForward(5000);
+    await page.locator(".trend").first().waitFor();
+    await page.getByRole("button", {
+      name: lang === "pt-BR" ? "Ler filamentos do projeto" : "Read project filaments",
+      exact: true,
+    }).click();
+    await page.evaluate(() => scrollTo(0, 0));
+  }
+  if (scene === "slots" || scene === "overview") await page.locator(".slots").waitFor();
   await page.evaluate(() => document.fonts.ready);
   const button = (name) => page.getByRole("button", { name, exact: true });
   let target;
@@ -195,7 +223,7 @@ const captions = {
   ],
   slots: [
     ["Check your", "CFS slots."],
-    "See the material, color and amount left when reported by the printer.",
+    "A K2 Pro example. Slot details depend on the printer and firmware.",
   ],
   controls: [
     ["Check before", "you pause."],

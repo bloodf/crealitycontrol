@@ -8,13 +8,19 @@ import secrets
 import socket
 import struct
 import time
-from hashlib import sha1
+from hashlib import sha1, sha256
 from http.client import HTTPConnection, HTTPException
 from threading import Timer
+from urllib.parse import urlencode
 
 LIMIT = 256 * 1024
 CAMERA_LIMIT = 768 * 1024
 TIMEOUT = 4
+FILE_LIMIT = 200
+UPLOAD_LIMIT = 256 * 1024 * 1024
+UPLOAD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,87}\.gcode")
+UPLOAD_TIMEOUT = 120
+UPLOAD_BLOCK = 64 * 1024
 NATIVE_STATES = dict(
     enumerate(
         (
@@ -34,7 +40,9 @@ NATIVE_CONTROLS = {"pause": {"pause": 1}, "resume": {"pause": 0}, "cancel": {"st
 ACTIONS = {"printing": ["pause", "cancel"], "paused": ["resume", "cancel"]}
 MOONRAKER_QUERY = (
     "/printer/objects/query?print_stats&virtual_sdcard&extruder&heater_bed&webhooks"
+    "&box=state,T1,T2,T3,T4"
 )
+HI_CFS_MATERIALS = {"000001": "PLA", "000003": "PETG"}
 NATIVE_FIELDS = {
     "state",
     "printProgress",
@@ -50,6 +58,13 @@ NATIVE_FIELDS = {
     "err",
     "sdCardStatus",
     "sdCardResumeBlocked",
+    "model",
+    "hostname",
+    "modelVersion",
+    "printJobTime",
+    "printLeftTime",
+    "layer",
+    "TotalLayer",
 }
 WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -107,6 +122,20 @@ def temp(value):
     return number(value, -100, 700)
 
 
+def integer(value, low, high):
+    value = number(value, low, high)
+    return int(value) if value is not None and value.is_integer() else None
+
+
+def timing(elapsed, remaining, current, total):
+    return {
+        "elapsed_seconds": number(elapsed, 0, 1e10),
+        "remaining_seconds": number(remaining, 0, 1e10),
+        "current_layer": integer(current, 0, 1e7),
+        "total_layers": integer(total, 0, 1e7),
+    }
+
+
 def cfs_boxes(raw):
     boxes = []
     for item in entries(obj(raw).get("materialBoxs"), 16):
@@ -153,6 +182,53 @@ def cfs_boxes(raw):
     return sorted(boxes, key=lambda item: item["id"])
 
 
+def moonraker_cfs_boxes(raw):
+    box = obj(raw)
+    if box.get("state") != "connect":
+        return []
+    boxes = []
+    for box_id in range(4):
+        tray = obj(box.get(f"T{box_id + 1}"))
+        materials = tray.get("material_type")
+        if (
+            tray.get("state") != "connect"
+            or not isinstance(materials, list)
+            or len(materials) != 4
+        ):
+            continue
+        colors = tray.get("color_value")
+        has_colors = isinstance(colors, list) and len(colors) == len(materials)
+        slots = []
+        for slot_id, material_id in enumerate(materials):
+            material = (
+                HI_CFS_MATERIALS.get(material_id)
+                if isinstance(material_id, str)
+                else None
+            )
+            if material is None:
+                continue
+            color = colors[slot_id] if has_colors else None
+            rgb = (
+                "#" + color[1:].upper()
+                if isinstance(color, str) and re.fullmatch(r"0[0-9a-fA-F]{6}", color)
+                else ""
+            )
+            slots.append(
+                {
+                    "id": slot_id,
+                    "type": material,
+                    "name": "",
+                    "color": rgb,
+                    "percent": None,
+                }
+            )
+        if slots:
+            boxes.append(
+                {"id": box_id, "temperature": None, "humidity": None, "slots": slots}
+            )
+    return boxes
+
+
 def native_view(raw):
     state_code = number(raw.get("state"), -1, 8)
     state = NATIVE_STATES.get(state_code, "unknown")
@@ -168,6 +244,9 @@ def native_view(raw):
     ):
         actions = [action for action in actions if action != "resume"]
     err = number(obj(raw.get("err")).get("errcode"), 1, 1e12)
+    diagnostic_code = integer(
+        obj(raw.get("err")).get("errcode", raw.get("err")), 1, 1e12
+    )
     return {
         "state": state,
         "job": name,
@@ -181,6 +260,17 @@ def native_view(raw):
         },
         "boxes": cfs_boxes(raw.get("boxsInfo")),
         "error_code": str(int(err)) if err is not None else "",
+        "timing": timing(
+            raw.get("printJobTime"),
+            raw.get("printLeftTime"),
+            raw.get("layer"),
+            raw.get("TotalLayer"),
+        ),
+        "diagnostics": {
+            "state_message": "",
+            "job_message": "",
+            "error_code": str(diagnostic_code) if diagnostic_code is not None else "",
+        },
     }
 
 
@@ -205,7 +295,8 @@ def moonraker_view(result):
         if isinstance(state, str)
         else "unknown"
     )
-    firmware = obj(status.get("webhooks")).get("state")
+    webhooks = obj(status.get("webhooks"))
+    firmware = webhooks.get("state")
     if firmware not in (None, "ready"):
         state = "error"
     elapsed = number(stats.get("total_duration"), 0, 1e10)
@@ -224,6 +315,7 @@ def moonraker_view(result):
     for key, sensor in (("nozzle", "extruder"), ("bed", "heater_bed")):
         data = obj(status.get(sensor))
         temperatures[key] = [temp(data.get("temperature")), temp(data.get("target"))]
+    layers = obj(stats.get("info"))
     return {
         "state": state,
         "job": name,
@@ -231,9 +323,93 @@ def moonraker_view(result):
         "actions": ACTIONS.get(state, []) if job_id else [],
         "progress": 100 * progress if progress is not None else None,
         "temps": temperatures,
-        "boxes": [],
+        "boxes": moonraker_cfs_boxes(status.get("box")),
         "error_code": "",
+        "timing": timing(
+            elapsed, None, layers.get("current_layer"), layers.get("total_layer")
+        ),
+        "diagnostics": {
+            "state_message": label(webhooks.get("state_message")),
+            "job_message": label(stats.get("message")),
+            "error_code": "",
+        },
     }
+
+
+def printer_info(raw, *, native=False):
+    state = (
+        NATIVE_STATES.get(number(raw.get("state"), -1, 8), "unknown")
+        if native
+        else label(raw.get("state"), 32) or "unknown"
+    )
+    return {
+        "model": label(raw.get("model")) if native else "",
+        "hostname": label(raw.get("hostname")),
+        "firmware_version": label(
+            raw.get("modelVersion" if native else "software_version")
+        ),
+        "state": state,
+        "state_message": "" if native else label(raw.get("state_message")),
+    }
+
+
+def gcode_path(value):
+    if (
+        not isinstance(value, str)
+        or len(value) > 512
+        or not value.isprintable()
+        or "\\" in value
+        or ":" in value
+        or not value.lower().endswith(".gcode")
+        or any(part in ("", ".", "..") for part in value.split("/"))
+    ):
+        return ""
+    return value
+
+
+def file_entry(path, size, modified=None):
+    return {
+        "path": path,
+        "size_bytes": integer(size, 0, 2**53 - 1),
+        "modified_at": number(modified, 0, 1e11),
+    }
+
+
+def native_files(raw):
+    modern = raw.get("retGcodeFileInfo2")
+    legacy = obj(raw.get("retGcodeFileInfo")).get("fileInfo")
+    if isinstance(modern, list) and (modern or not isinstance(legacy, str)):
+        records = (
+            (obj(item).get("name"), obj(item).get("file_size", obj(item).get("size")))
+            for item in modern
+        )
+    elif isinstance(legacy, str):
+        records = (
+            (parts[1], parts[2])
+            for entry in legacy.split(";")
+            if len(parts := entry.split(":")) == 5
+        )
+    else:
+        raise Fault("incompatible")
+    return file_list(
+        file_entry(path, size)
+        for name, size in records
+        if (path := gcode_path(name)) and "/" not in path
+    )
+
+
+def file_list(records):
+    files = []
+    seen = set()
+    for entry in records:
+        path = entry["path"]
+        if path in seen:
+            continue
+        if len(files) == FILE_LIMIT:
+            return {"files": files, "truncated": True}
+        seen.add(path)
+        files.append(entry)
+    return {"files": files, "truncated": False}
 
 
 def json_value(data):
@@ -406,6 +582,183 @@ class NativeSocket:
 
 
 class Printer:
+    def upload(self, device, name, stream, size, cancelled, progress):
+        """Send one G-code file to Moonraker without starting or queueing a print."""
+        if device.protocol != "moonraker":
+            raise Fault("unsupported")
+        if (
+            not isinstance(name, str)
+            or not UPLOAD_NAME.fullmatch(name)
+            or type(size) is not int
+            or not 0 < size <= UPLOAD_LIMIT
+        ):
+            raise Fault("invalid_file")
+        if cancelled():
+            raise Fault("upload_cancelled")
+
+        boundary = "CrealityControl" + secrets.token_hex(24)
+        head = (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="root"\r\n\r\ngcodes\r\n'
+            f'--{boundary}\r\nContent-Disposition: form-data; name="print"\r\n\r\nfalse\r\n'
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n"
+        ).encode("ascii")
+        checksum_head = (
+            f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="checksum"\r\n\r\n'
+        ).encode("ascii")
+        tail = f"\r\n--{boundary}--\r\n".encode("ascii")
+        length = len(head) + size + len(checksum_head) + 64 + len(tail)
+        connection = HTTPConnection(device.host, device.port, timeout=TIMEOUT)
+        try:
+            try:
+                connection.connect()
+            except PermissionError as exc:
+                raise Fault("permission") from exc
+            except (OSError, HTTPException) as exc:
+                raise Fault("offline") from exc
+            watchdog = Timer(UPLOAD_TIMEOUT, abort, (connection.sock,))
+            watchdog.daemon = True
+            watchdog.start()
+            try:
+                if cancelled():
+                    raise Fault("upload_cancelled")
+                connection.putrequest(
+                    "POST", "/server/files/upload", skip_accept_encoding=True
+                )
+                connection.putheader("Connection", "close")
+                connection.putheader("Accept", "application/json")
+                connection.putheader(
+                    "Content-Type", "multipart/form-data; boundary=" + boundary
+                )
+                connection.putheader("Content-Length", str(length))
+                if device.api_key:
+                    connection.putheader("X-Api-Key", device.api_key)
+                connection.endheaders(head)
+                digest = sha256()
+                sent = 0
+                while sent < size:
+                    if cancelled():
+                        raise Fault("upload_cancelled")
+                    want = min(UPLOAD_BLOCK, size - sent)
+                    try:
+                        chunk = stream.read(want)
+                    except (OSError, ValueError) as exc:
+                        raise Fault("upload_source") from exc
+                    if not isinstance(chunk, bytes) or not 0 < len(chunk) <= want:
+                        raise Fault("upload_source")
+                    digest.update(chunk)
+                    connection.send(chunk)
+                    sent += len(chunk)
+                    progress(sent)
+                if cancelled():
+                    raise Fault("upload_cancelled")
+                connection.send(
+                    checksum_head + digest.hexdigest().encode("ascii") + tail
+                )
+                with connection.getresponse() as response:
+                    if response.status in (401, 403):
+                        raise Fault("authentication")
+                    if (
+                        response.status != 201
+                        or response.headers.get_content_type() != "application/json"
+                    ):
+                        raise Fault("upload_unknown")
+                    data = response.read(LIMIT + 1)
+                    if len(data) > LIMIT:
+                        raise Fault("upload_unknown")
+                try:
+                    receipt = json_value(data)
+                except Fault as exc:
+                    raise Fault("upload_unknown") from exc
+            except (OSError, EOFError, HTTPException) as exc:
+                raise Fault("upload_unknown") from exc
+            finally:
+                watchdog.cancel()
+        finally:
+            connection.close()
+        item = obj(receipt.get("item"))
+        if (
+            receipt.get("action") != "create_file"
+            or receipt.get("print_started") is not False
+            or receipt.get("print_queued") is not False
+            or item.get("path") != name
+            or item.get("root") != "gcodes"
+            or type(item.get("size")) is not int
+            or item["size"] != size
+        ):
+            raise Fault("upload_unknown")
+        return True
+
+    @staticmethod
+    def _read_result(device, path):
+        try:
+            reply = json_value(http_request(device, device.port, path))
+        except PermissionError as exc:
+            raise Fault("permission") from exc
+        except (OSError, EOFError, HTTPException) as exc:
+            raise Fault("offline") from exc
+        if "result" not in reply:
+            raise Fault("incompatible")
+        return reply["result"]
+
+    def info(self, device):
+        if device.protocol == "native":
+            try:
+                return self._native(device, None, None, format_info=True)
+            except PermissionError as exc:
+                raise Fault("permission") from exc
+            except (OSError, EOFError, HTTPException) as exc:
+                raise Fault("offline") from exc
+        raw = self._read_result(device, "/printer/info")
+        if not obj(raw):
+            raise Fault("incompatible")
+        return printer_info(raw)
+
+    def files(self, device):
+        if device.protocol == "native":
+            try:
+                with NativeSocket(device.host, device.port) as client:
+                    client.send({"ModeCode": "heart_beat", "msg": time.time()})
+                    client.send({"method": "get", "params": {"reqGcodeFile": 1}})
+                    while True:
+                        message = client.read_message()
+                        if message == b"ok":
+                            continue
+                        raw = json_value(message)
+                        if raw.keys() & {"retGcodeFileInfo2", "retGcodeFileInfo"}:
+                            return native_files(raw)
+            except PermissionError as exc:
+                raise Fault("permission") from exc
+            except TimeoutError as exc:
+                raise Fault("unavailable") from exc
+            except (OSError, EOFError, HTTPException) as exc:
+                raise Fault("offline") from exc
+        raw = self._read_result(device, "/server/files/list?root=gcodes")
+        if not isinstance(raw, list):
+            raise Fault("incompatible")
+        return file_list(
+            file_entry(path, item.get("size"), item.get("modified"))
+            for item in raw
+            if isinstance(item, dict) and (path := gcode_path(item.get("path")))
+        )
+
+    def file_metadata(self, device, path):
+        if device.protocol == "native":
+            raise Fault("unsupported")
+        if not gcode_path(path):
+            raise Fault("invalid_file")
+        route = "/server/files/metadata?" + urlencode({"filename": path})
+        raw = self._read_result(device, route)
+        if obj(raw).get("filename") != path:
+            raise Fault("incompatible")
+        return {
+            **file_entry(path, raw.get("size"), raw.get("modified")),
+            "estimated_seconds": number(raw.get("estimated_time"), 0, 1e10),
+            "total_layers": integer(raw.get("layer_count"), 0, 1e7),
+            "filament_mm": number(raw.get("filament_total"), 0, 1e10),
+            "slicer": label(raw.get("slicer")),
+        }
+
     def sample(self, device, authorize=None, action=None):
         try:
             if device.protocol == "native":
@@ -438,7 +791,7 @@ class Printer:
         except (Fault, OSError, EOFError, HTTPException) as exc:
             raise Fault("command_unknown") from exc
 
-    def _native(self, device, authorize, action):
+    def _native(self, device, authorize, action, *, format_info=False):
         with NativeSocket(device.host, device.port) as client:
             client.send({"ModeCode": "heart_beat", "msg": time.time()})
             client.send({"method": "get", "params": {"boxsInfo": 1}})
@@ -461,6 +814,8 @@ class Printer:
             except EOFError:
                 if "state" not in fields or authorize:
                     raise
+            if format_info:
+                return printer_info(fields, native=True)
             view = native_view(fields)
             if authorize:
                 authorize(view)

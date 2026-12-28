@@ -43,6 +43,7 @@ class Device:
     api_key: str
     camera_port: int
     enabled: bool
+    send_enabled: bool = False
 
     @classmethod
     def create(cls, args, prior=None):
@@ -78,7 +79,7 @@ class Device:
         if protocol == "native":
             api_key = ""
         # Editing a target or replacing its credentials always resets command permission.
-        enabled = bool(same_endpoint and prior.enabled and prior.api_key == api_key)
+        unchanged = bool(same_endpoint and prior.api_key == api_key)
         return cls(
             prior.id if prior else secrets.token_hex(16),
             name,
@@ -87,7 +88,8 @@ class Device:
             port,
             api_key,
             camera_port,
-            enabled,
+            unchanged and prior.enabled,
+            unchanged and protocol == "moonraker" and prior.send_enabled,
         )
 
     def public(self):
@@ -99,7 +101,20 @@ class Device:
             "camera_port": self.camera_port,
             "has_key": bool(self.api_key),
             "enabled": self.enabled,
+            "send_enabled": self.send_enabled,
         }
+
+    def public_data(self, value):
+        """Hide any echoed connection settings before forwarding printer text."""
+        if isinstance(value, str):
+            for secret in (self.api_key, self.host):
+                if secret:
+                    value = value.replace(secret, "[redacted]")
+        elif isinstance(value, list):
+            return [self.public_data(item) for item in value]
+        elif isinstance(value, dict):
+            return {k: self.public_data(v) for k, v in value.items()}
+        return value
 
     def ask_access(self):
         # OrcaSlicer prompts for a new numeric destination on the UI thread at this audited call.
@@ -155,10 +170,18 @@ class Store:
                     or key in self.devices
                 ):
                     raise ValueError()
-                if type(record.get("enabled", False)) is not bool:
+                send_enabled = record.get("send_enabled", False)
+                if (
+                    type(record.get("enabled", False)) is not bool
+                    or type(send_enabled) is not bool
+                    or (send_enabled and entry.protocol != "moonraker")
+                ):
                     raise ValueError()
                 self.devices[key] = replace(
-                    entry, id=key, enabled=record.get("enabled") is True
+                    entry,
+                    id=key,
+                    enabled=record.get("enabled") is True,
+                    send_enabled=send_enabled,
                 )
             self.selected = data["selected"]
             if not isinstance(self.selected, str) or (
@@ -235,6 +258,7 @@ class Control:
         self.confirmation = None
         self.closed = Event()
         self.revoked = Event()
+        self.listed_paths = set()
 
     def _device(self, args):
         key = args.get("device")
@@ -268,10 +292,11 @@ class Control:
             raise Fault("closed")
         if kind == "config":
             return self.store.public()
-        if kind in ("select", "remove", "save", "controls", "dismiss"):
+        if kind in ("select", "remove", "save", "controls", "send_settings", "dismiss"):
             self.confirmation = None
             if kind == "dismiss":
                 return {}
+            self.listed_paths.clear()
             if kind == "save":
                 self._save(args)
                 return self.store.public()
@@ -287,20 +312,50 @@ class Control:
             else:
                 if device.id != selected:
                     raise Fault("target_changed")
-                devices[device.id] = replace(
-                    device, enabled=args.get("enabled") is True
-                )
+                enabled = args.get("enabled") is True
+                if kind == "send_settings":
+                    if device.protocol != "moonraker":
+                        raise Fault("unsupported")
+                    devices[device.id] = replace(device, send_enabled=enabled)
+                else:
+                    devices[device.id] = replace(device, enabled=enabled)
             self.store.save(devices, selected)
             return self.store.public()
 
         device = self._selected(args)
         if kind == "status":
-            view = self.printer.sample(device)
+            try:
+                view = self.printer.sample(device)
+            except Exception:
+                self.listed_paths.clear()
+                raise
             return {
-                key: value
+                key: device.public_data(value)
+                if key in ("job", "boxes", "diagnostics")
+                else value
                 for key, value in view.items()
                 if key != "job_id" and (key != "actions" or device.enabled)
             }
+        if kind == "info":
+            return device.public_data(self.printer.info(device))
+        if kind == "files":
+            self.listed_paths.clear()
+            listing = self.printer.files(device)
+            # Keep metadata reads scoped to the exact unredacted list for this device.
+            listing["files"] = [
+                entry
+                for entry in listing["files"]
+                if device.public_data(entry["path"]) == entry["path"]
+            ]
+            self.listed_paths.update(entry["path"] for entry in listing["files"])
+            return listing
+        if kind == "metadata":
+            path = args.get("path")
+            if device.protocol != "moonraker":
+                raise Fault("unsupported")
+            if not isinstance(path, str) or path not in self.listed_paths:
+                raise Fault("invalid_file")
+            return device.public_data(self.printer.file_metadata(device, path))
         if kind == "camera":
             return {"jpeg": self.printer.camera(device)}
         if kind == "prepare":
@@ -325,7 +380,7 @@ class Control:
             return {
                 "token": receipt.token,
                 "label": device.label,
-                "job": view["job"],
+                "job": device.public_data(view["job"]),
                 "action": action,
             }
         if kind == "run":

@@ -22,7 +22,7 @@ try {
     return route.abort();
   });
   await page.addInitScript(() => {
-    const second = { id: 'two', label: 'Moonraker bench', protocol: 'moonraker', port: 7125, camera_port: 0, has_key: true, enabled: false };
+    const second = { id: 'two', label: 'Moonraker bench', protocol: 'moonraker', port: 7125, camera_port: 0, has_key: true, enabled: false, send_enabled: false };
     let receive;
     let selected = '';
     let pending;
@@ -30,15 +30,26 @@ try {
     const devices = [];
     const attempts = [];
     const failures = new Map();
+    let elapsed = 3680;
+    let deferCamera = false;
+    let deferredCamera;
     window.testBridge = {
       offline(value) { offline = value; },
+      restart() { elapsed = 1; },
       fail(type, code) { failures.set(type, code); },
-      count(type) { return attempts.filter(attempt => attempt === type).length; }
+      count(type) { return attempts.filter(attempt => attempt.type === type).length; },
+      last(type) { return attempts.findLast(attempt => attempt.type === type)?.args; },
+      hidden(value) {
+        Object.defineProperty(document, 'hidden', { configurable: true, value });
+        document.dispatchEvent(new Event('visibilitychange'));
+      },
+      deferCamera() { deferCamera = true; },
+      releaseCamera() { deferredCamera?.(); deferredCamera = undefined; }
     };
     window.orca = {
       onMessage(callback) { receive = callback; },
       postMessage({ type, id, args }) {
-        attempts.push(type);
+        attempts.push({ type, args });
         const config = () => ({ printers: devices, selected });
         const printer = devices.find(device => device.id === args.device);
         let result;
@@ -64,11 +75,31 @@ try {
                 { id: 0, name: '', type: 'PETG', color: '#4477ee', percent: 65 },
                 { id: 1, name: '', type: 'PLA', color: '#eeeeee', percent: 80 }
               ] }],
+              timing: { elapsed_seconds: elapsed, remaining_seconds: 125, current_layer: 4, total_layers: 24 },
+              diagnostics: { state_message: 'Stepper sensors ready', job_message: 'Layer change', error_code: '42' },
               actions: printer.enabled ? ['pause', 'cancel'] : []
             };
             break;
+          case 'info': result = { model: 'K2 Pro', hostname: 'test-bench', firmware_version: '1.2.3', state: 'ready', state_message: 'Firmware ready' }; break;
+          case 'files':
+            result = { truncated: true, files: [
+              { path: 'frame.gcode', size_bytes: 1024, modified_at: null },
+              { path: 'parts/cover & plate.gcode', size_bytes: 2_100_000, modified_at: 1700000000 },
+              { path: 'subdir/a-very-long-filename-without-breakpoints-that-must-wrap-even-on-narrow-webviews.gcode', size_bytes: null, modified_at: null },
+            ] };
+            break;
+          case 'metadata':
+            if (printer.protocol !== 'moonraker' || args.path !== 'parts/cover & plate.gcode') throw Error('wrong file target');
+            result = { path: args.path, estimated_seconds: 3700, total_layers: 45, filament_mm: 1234, slicer: 'OrcaSlicer' };
+            break;
+          case 'project': result = { status: 'ok', slots: [{ slot: 1, material: 'ASA', color: '#3366FF' }] }; break;
           case 'camera': result = { jpeg: document.createElement('canvas').toDataURL('image/jpeg').split(',')[1] }; break;
           case 'controls': printer.enabled = args.enabled; result = config(); break;
+          case 'send_settings':
+            if (printer.protocol !== 'moonraker' || typeof args.enabled !== 'boolean') throw Error('wrong send setting');
+            printer.send_enabled = args.enabled;
+            result = config();
+            break;
           case 'prepare':
             pending = { token: 'fake-ticket', label: printer.label, job: 'gear.gcode', action: args.action };
             result = pending;
@@ -82,15 +113,21 @@ try {
           case 'remove': devices.splice(devices.indexOf(printer), 1); selected = devices[0]?.id ?? ''; result = config(); break;
           default: throw Error('unexpected bridge request');
         }
-        setTimeout(() => receive(structuredClone({ type: 'reply', id, result, error })), 0);
+        const reply = () => receive(structuredClone({ type: 'reply', id, result, error }));
+        if (type === 'camera' && deferCamera) {
+          deferCamera = false;
+          deferredCamera = reply;
+        } else setTimeout(reply, 0);
       }
     };
   });
   const button = (name) => page.getByRole('button', { name, exact: true });
   const dialog = page.getByRole('dialog');
   const count = (type) => page.evaluate((name) => window.testBridge.count(name), type);
+  const last = (type) => page.evaluate((name) => window.testBridge.last(name), type);
   const fail = (type, code) => page.evaluate(([name, key]) => window.testBridge.fail(name, key), [type, code]);
   const noOverflow = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+  await page.clock.install();
   await page.goto('http://example.test/');
   await page.waitForFunction(() => document.documentElement.dataset.orcaUiTheme === 'dark');
   assert.equal(await page.locator('html').getAttribute('data-orca-ui-accent'), 'teal');
@@ -100,6 +137,21 @@ try {
   await button('Save printer').click();
   await page.getByText('gear.gcode', { exact: true }).waitFor();
   await page.getByText('PETG', { exact: true }).waitFor();
+  await page.getByText('4 / 24', { exact: true }).waitFor();
+  await page.getByText('Stepper sensors ready', { exact: true }).waitFor();
+  await page.getByText('Printer error 42', { exact: true }).waitFor();
+  assert.equal(await count('files'), 0);
+  assert.equal(await count('project'), 0);
+  await button('Read project filaments').click();
+  await page.getByText('ASA', { exact: true }).waitFor();
+  assert.deepEqual(await last('project'), { device: 'one' });
+  assert.equal(await page.getByText('ASA', { exact: true }).locator('..').locator('i').evaluate(node => node.style.backgroundColor), 'rgb(51, 102, 255)');
+  await button('Read details').click();
+  await page.getByText('K2 Pro', { exact: true }).waitFor();
+  assert.deepEqual(await last('info'), { device: 'one', retry: true });
+  await button('Load files').click();
+  await page.getByText('Showing the first 200 G-code files.').waitFor();
+  assert.equal(await page.getByRole('button', { name: /File details/ }).count(), 0);
   assert.equal(await button('Pause print').count(), 0);
   assert.equal(await page.locator('img.mark').evaluate(img => img.complete && img.naturalWidth > 0), true);
 
@@ -111,6 +163,8 @@ try {
 
   await button('Settings').click();
   const controls = page.getByRole('checkbox', { name: /Allow print controls/ });
+  const sendSetting = page.getByRole('checkbox', { name: /Allow G-code transfer/ });
+  assert.equal(await sendSetting.count(), 0);
   await fail('controls', 'storage');
   await controls.click();
   await page.getByRole('alert').waitFor();
@@ -135,7 +189,6 @@ try {
   assert.equal(await count('run'), 0);
   await page.waitForFunction(() => document.activeElement.textContent.trim() === 'Pause print');
 
-  await page.clock.install();
   await button('Pause print').click();
   await dialog.waitFor();
   await page.clock.fastForward(20_001);
@@ -157,9 +210,40 @@ try {
   await button('Capture snapshot').click();
   const photo = page.getByRole('img', { name: 'Camera snapshot' });
   await photo.waitFor();
+  const auto = page.getByRole('checkbox', { name: 'Refresh snapshots while visible' });
+  await auto.check();
+  const cameraBefore = await count('camera');
+  await page.clock.runFor(10_020);
+  assert.ok(await count('camera') >= cameraBefore + 2);
+  await page.getByRole('img', { name: /Nozzle · Recent readings/ }).waitFor();
+  await page.evaluate(() => window.testBridge.restart());
+  await page.clock.runFor(5_020);
+  assert.equal(await auto.isChecked(), false);
+  assert.equal(await photo.count(), 0);
+  await auto.check();
+  await page.evaluate(() => window.testBridge.deferCamera());
+  const beforeDeferred = await count('camera');
+  await page.clock.runFor(5_020);
+  assert.equal(await count('camera'), beforeDeferred + 1);
+  await page.evaluate(() => window.testBridge.hidden(true));
+  await page.evaluate(() => window.testBridge.releaseCamera());
+  assert.equal(await auto.isChecked(), false);
+  assert.equal(await photo.count(), 0);
+  const hiddenCameraCount = await count('camera');
+  await page.clock.runFor(5_020);
+  assert.equal(await count('camera'), hiddenCameraCount);
+  await page.evaluate(() => window.testBridge.hidden(false));
+  await fail('camera', 'camera_unavailable');
+  await auto.check();
+  await page.clock.runFor(5_020);
+  await page.getByRole('alert').getByText('Could not capture a JPEG snapshot', { exact: false }).waitFor();
+  assert.equal(await auto.isChecked(), false);
+  assert.equal(await photo.count(), 0);
+  await auto.check();
   await page.evaluate(() => window.testBridge.offline(true));
-  await button('Refresh').click();
+  await page.clock.runFor(5_020);
   await page.getByRole('alert').getByText('Printer did not answer', { exact: false }).waitFor();
+  assert.equal(await auto.isChecked(), false);
   assert.equal(await photo.count(), 0);
   assert.equal(await button('Pause print').count(), 0);
   await page.evaluate(() => window.testBridge.offline(false));
@@ -167,12 +251,40 @@ try {
   await page.getByText('gear.gcode', { exact: true }).waitFor();
   await button('Capture snapshot').click();
   await photo.waitFor();
+  await auto.check();
+  await button('Pause print').click();
+  assert.equal(await auto.isChecked(), false);
+  assert.equal(await photo.count(), 0);
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await auto.check();
   await select.selectOption('two');
   await page.getByText('Connected · Moonraker').waitFor();
   assert.equal(await photo.count(), 0);
   assert.equal(await button('Pause print').count(), 0);
+  assert.equal(await page.getByText('K2 Pro', { exact: true }).count(), 0);
+  await button('Load files').click();
+  const filter = page.getByLabel('Filter by filename');
+  await filter.fill('nonexistent');
+  await page.getByText('No filenames match this filter.').waitFor();
+  await filter.fill('COVER &');
+  await page.getByRole('button', { name: 'File details · parts/cover & plate.gcode' }).click();
+  await page.getByText('OrcaSlicer', { exact: true }).waitFor();
+  assert.deepEqual(await last('metadata'), { device: 'two', path: 'parts/cover & plate.gcode', retry: true });
+  await button('Settings').click();
+  await sendSetting.waitFor();
+  await page.getByText(/restart OrcaSlicer to authorize reading sliced files/).waitFor();
+  await fail('send_settings', 'storage');
+  await sendSetting.click();
+  await page.getByRole('alert').waitFor();
+  assert.equal(await sendSetting.isChecked(), false);
+  await sendSetting.click();
+  await page.waitForFunction(() => !!document.querySelector('[aria-describedby="send-help"]:checked'));
+  assert.deepEqual(await last('send_settings'), { device: 'two', enabled: true });
+  assert.equal(await controls.isChecked(), false);
+  await button('Overview').click();
   await select.selectOption('one');
   await button('Pause print').waitFor();
+  assert.equal(await auto.isChecked(), false);
 
   await button('Settings').click();
   await button('Edit printer').nth(1).click();
@@ -199,6 +311,10 @@ try {
   await page.getByLabel('Language').selectOption('pt-BR');
   await button('Visão geral').click();
   await page.getByText('Trabalho atual', { exact: true }).waitFor();
+  await button('Listar arquivos').click();
+  await page.getByText('Exibindo os primeiros 200 arquivos G-code.').waitFor();
+  await button('Ler filamentos do projeto').click();
+  await page.getByText('ASA', { exact: true }).waitFor();
   assert.equal(await noOverflow(), true);
   await button('Cancelar impressão').click();
   await dialog.getByText('Confirme o comando de impressão', { exact: true }).waitFor();
@@ -215,7 +331,7 @@ try {
   assert.equal(await noOverflow(), true);
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
-  console.log('Offline Chrome passed. Verified en and pt-BR, host dark/light, 320 px layout, rollbacks, command dialogs and recovery.');
+  console.log('Offline Chrome passed. Verified en and pt-BR, dark/light at 320 px, command and setting rollbacks, read-only details and project filaments, and opt-in camera lifetime.');
 } finally {
   await browser.close();
 }

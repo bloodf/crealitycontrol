@@ -9,7 +9,15 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from crealitycontrol.control import Device
-from crealitycontrol.protocol import MOONRAKER_QUERY, WS_GUID, Fault, Printer
+from crealitycontrol.protocol import (
+    FILE_LIMIT,
+    MOONRAKER_QUERY,
+    WS_GUID,
+    Fault,
+    Printer,
+    moonraker_view,
+    native_view,
+)
 
 
 class RecordingSocket:
@@ -70,6 +78,210 @@ class RecordingSocket:
 
 
 class TransportTests(unittest.TestCase):
+    def test_native_timing_and_diagnostics_do_not_change_job_authority(self):
+        raw = {
+            "state": 1,
+            "deviceState": 5,
+            "printStartTime": 1540,
+            "printFileName": "part.gcode",
+            "printJobTime": "15",
+            "printLeftTime": 180,
+            "layer": 1.5,
+            "TotalLayer": "18",
+            "err": 42,
+        }
+        view = native_view(raw)
+        self.assertEqual(view["state"], "printing")
+        self.assertEqual(view["actions"], ["pause", "cancel"])
+        self.assertEqual(view["job_id"], ("part.gcode", 1540))
+        self.assertEqual(
+            view["timing"],
+            {
+                "elapsed_seconds": 15,
+                "remaining_seconds": 180,
+                "current_layer": None,
+                "total_layers": 18,
+            },
+        )
+        self.assertEqual(view["diagnostics"]["error_code"], "42")
+        self.assertEqual(
+            native_view({"err": {"errcode": "99"}})["diagnostics"]["error_code"], "99"
+        )
+
+    def test_moonraker_timing_only_uses_reported_values(self):
+        view = moonraker_view(
+            {
+                "eventtime": 150,
+                "status": {
+                    "print_stats": {
+                        "filename": "part.gcode",
+                        "state": "printing",
+                        "total_duration": 10,
+                        "message": "job\nmessage",
+                        "info": {"current_layer": 2, "total_layer": 15},
+                    },
+                    "webhooks": {"state": "ready", "state_message": "Ready"},
+                },
+            }
+        )
+        self.assertEqual(view["job_id"], ("part.gcode", 140, 150, 10))
+        self.assertEqual(
+            view["timing"],
+            {
+                "elapsed_seconds": 10,
+                "remaining_seconds": None,
+                "current_layer": 2,
+                "total_layers": 15,
+            },
+        )
+        self.assertEqual(
+            view["diagnostics"],
+            {
+                "state_message": "Ready",
+                "job_message": "jobmessage",
+                "error_code": "",
+            },
+        )
+
+    def test_native_reads_file_list_without_sending_a_mutation(self):
+        device = Device.create({"label": "Test", "host": "192.168.2.100"})
+        replies = [
+            {
+                "retGcodeFileInfo2": [
+                    {
+                        "path": "/private/names/part.gcode",
+                        "name": "part.gcode",
+                        "size": 512,
+                    },
+                    {"name": "../hidden.gcode", "size": 7},
+                    {"name": "unprepared.3mf", "size": 256},
+                ],
+            },
+            {"retGcodeFileInfo": {"fileInfo": "/private:part.gcode:512::1700000000;"}},
+        ]
+        for reply in replies:
+            with (
+                self.subTest(reply=reply),
+                patch("crealitycontrol.protocol.NativeSocket") as socket_factory,
+            ):
+                client = socket_factory.return_value.__enter__.return_value
+                client.read_message.side_effect = [
+                    b"ok",
+                    b'{"state":1}',
+                    json.dumps(reply),
+                ]
+                result = Printer().files(device)
+                self.assertEqual(
+                    result,
+                    {
+                        "files": [
+                            {
+                                "path": "part.gcode",
+                                "size_bytes": 512,
+                                "modified_at": None,
+                            }
+                        ],
+                        "truncated": False,
+                    },
+                )
+                self.assertEqual(client.send.call_count, 2)
+                client.send.assert_called_with(
+                    {"method": "get", "params": {"reqGcodeFile": 1}}
+                )
+                with self.assertRaisesRegex(Fault, "^unsupported$"):
+                    Printer().file_metadata(device, "part.gcode")
+
+    def test_native_info_collects_identity_from_status_pushes(self):
+        device = Device.create({"label": "Test", "host": "192.168.2.100"})
+        with patch("crealitycontrol.protocol.NativeSocket") as socket_factory:
+            client = socket_factory.return_value.__enter__.return_value
+            client.deadline = float("inf")
+            client.read_message.side_effect = [
+                b'{"state":0,"model":"K2 Pro"}',
+                b'{"hostname":"printer","modelVersion":"1.2.3"}',
+                TimeoutError(),
+            ]
+            self.assertEqual(
+                Printer().info(device),
+                {
+                    "model": "K2 Pro",
+                    "hostname": "printer",
+                    "firmware_version": "1.2.3",
+                    "state": "idle",
+                    "state_message": "",
+                },
+            )
+
+    def test_moonraker_reads_bounded_file_list_and_encoded_metadata(self):
+        device = SimpleNamespace(protocol="moonraker", port=7125)
+        part = "models/Part & #.gcode"
+        reply = [
+            {"path": "../hidden.gcode"},
+            {"path": "/absolute.gcode"},
+            {"path": "config.cfg"},
+            {"path": part, "size": 512, "modified": 1700000000.5},
+            {"path": part},
+            *({"path": f"model-{i}.gcode"} for i in range(FILE_LIMIT)),
+        ]
+        with patch("crealitycontrol.protocol.http_request") as request:
+            request.return_value = json.dumps({"result": reply})
+            result = Printer().files(device)
+            request.assert_called_once_with(
+                device, 7125, "/server/files/list?root=gcodes"
+            )
+            self.assertTrue(result["truncated"])
+            self.assertEqual(len(result["files"]), FILE_LIMIT)
+            self.assertEqual(
+                result["files"][0],
+                {
+                    "path": part,
+                    "size_bytes": 512,
+                    "modified_at": 1700000000.5,
+                },
+            )
+            request.reset_mock()
+            for path in (
+                "../part.gcode",
+                "models/./part.gcode",
+                "x\\y.gcode",
+                "x\ny.gcode",
+            ):
+                with (
+                    self.subTest(path=path),
+                    self.assertRaisesRegex(Fault, "^invalid_file$"),
+                ):
+                    Printer().file_metadata(device, path)
+            request.assert_not_called()
+            request.return_value = json.dumps(
+                {
+                    "result": {
+                        "filename": part,
+                        "estimated_time": 90,
+                        "filament_total": 515.5,
+                        "slicer": "OrcaSlicer",
+                        "thumbnails": [{"relative_path": "secret"}],
+                    }
+                }
+            )
+            metadata = Printer().file_metadata(device, part)
+            request.assert_called_once_with(
+                device,
+                7125,
+                "/server/files/metadata?filename=models%2FPart+%26+%23.gcode",
+            )
+            self.assertEqual(
+                metadata,
+                {
+                    "path": part,
+                    "size_bytes": None,
+                    "modified_at": None,
+                    "estimated_seconds": 90,
+                    "total_layers": None,
+                    "filament_mm": 515.5,
+                    "slicer": "OrcaSlicer",
+                },
+            )
+
     def test_native_receives_fragmented_status_and_sends_one_masked_command(self):
         device = Device.create({"label": "Test", "host": "192.168.2.100"})
         sock = RecordingSocket(fragmented=True)

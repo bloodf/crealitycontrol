@@ -3,12 +3,20 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import mark from '../../assets/orca-cloud/crealitycontrol-tile.svg?inline';
 import { request } from './bridge';
 import { translate } from './strings';
+import TemperatureTrend from './TemperatureTrend.vue';
 
-type Printer = { id: string; label: string; protocol: string; port: number; camera_port: number; has_key: boolean; enabled: boolean };
+type Printer = { id: string; label: string; protocol: string; port: number; camera_port: number; has_key: boolean; enabled: boolean; send_enabled?: boolean };
 type Config = { printers: Printer[]; selected: string };
 type Slot = { id: number; type: string; name: string; color: string; percent: number | null };
 type Status = { state: string; job: string; progress: number | null; temps: Record<string, [number | null, number | null]>;
-  boxes: { id: number; temperature: number | null; humidity: number | null; slots: Slot[] }[]; error_code: string; actions?: string[] };
+  boxes: { id: number; temperature: number | null; humidity: number | null; slots: Slot[] }[]; error_code: string; actions?: string[];
+  timing?: { elapsed_seconds: number | null; remaining_seconds: number | null; current_layer: number | null; total_layers: number | null };
+  diagnostics?: { state_message: string; job_message: string; error_code: string } };
+type PrinterInfo = { model: string; hostname: string; firmware_version: string; state: string; state_message: string };
+type PrinterFile = { path: string; size_bytes: number | null; modified_at: number | null };
+type PrinterFiles = { files: PrinterFile[]; truncated: boolean };
+type Metadata = PrinterFile & { estimated_seconds: number | null; total_layers: number | null; filament_mm: number | null; slicer: string };
+type Project = { status: string; slots: { slot: number; material: string; color: string }[] };
 type Ticket = { token: string; label: string; job: string; action: string };
 
 const locale = ref(document.documentElement.lang);
@@ -21,8 +29,16 @@ function setLocale(event: Event) {
 const config = ref<Config>({ printers: [], selected: '' });
 const selected = computed(() => config.value.printers.find(p => p.id === config.value.selected));
 const snapshot = ref<Status>();
+const sampledAt = ref(0);
 const jpeg = ref('');
 const capturedAt = ref<Date>();
+const autoCamera = ref(false);
+let cameraEpoch = 0;
+const printerInfo = ref<PrinterInfo>();
+const printerFiles = ref<PrinterFiles>();
+const fileFilter = ref('');
+const metadata = ref<Metadata>();
+const project = ref<Project>();
 const busy = ref(false);
 const refreshError = ref('');
 const displayError = ref('');
@@ -38,6 +54,23 @@ const form = ref(defaultForm());
 const formatter = computed(() => new Intl.NumberFormat(locale.value, { maximumFractionDigits: 1 }));
 const fmt = (number: number) => formatter.value.format(number);
 const formatTime = (time: Date) => time.toLocaleTimeString(locale.value, { hour: 'numeric', minute: '2-digit' });
+const unit = (value: number, name: Intl.NumberFormatOptions['unit']) =>
+  new Intl.NumberFormat(locale.value, { style: 'unit', unit: name, unitDisplay: 'short', maximumFractionDigits: 1 }).format(value);
+function duration(seconds: number) {
+  const rounded = Math.round(seconds);
+  const hours = Math.floor(rounded / 3600);
+  const minutes = Math.floor(rounded / 60) % 60;
+  if (hours) return unit(hours, 'hour') + ' ' + unit(minutes, 'minute');
+  if (minutes) return unit(minutes, 'minute') + ' ' + unit(rounded % 60, 'second');
+  return unit(rounded, 'second');
+}
+const fileSize = (bytes: number) => bytes >= 1e6 ? unit(bytes / 1e6, 'megabyte')
+  : bytes >= 1000 ? unit(bytes / 1000, 'kilobyte') : unit(bytes, 'byte');
+const filteredFiles = computed(() => {
+  const query = fileFilter.value.trim().toLocaleLowerCase(locale.value);
+  return printerFiles.value?.files.filter(file => file.path.toLocaleLowerCase(locale.value).includes(query)) ?? [];
+});
+const firmwareError = computed(() => snapshot.value?.diagnostics?.error_code || snapshot.value?.error_code);
 const locked = computed(() => busy.value || !!ticket.value);
 const confirmationWindow = 20_000;
 let deadline = 0;
@@ -57,9 +90,11 @@ async function execute(callback: () => Promise<void>, refresh = false) {
   }
   catch (error) {
     const code = error instanceof Error ? error.message : 'unexpected';
+    stopCamera();
     if (refresh) {
       refreshError.value = code;
       clearTelemetry();
+      clearDetails();
     }
     else displayError.value = code;
     return false;
@@ -68,40 +103,78 @@ async function execute(callback: () => Promise<void>, refresh = false) {
 
 function clearTelemetry() {
   snapshot.value = undefined;
-  clearCamera();
+  sampledAt.value = 0;
+  stopCamera();
 }
 
 function clearCamera() {
+  cameraEpoch += 1;
   jpeg.value = '';
   capturedAt.value = undefined;
+}
+
+function stopCamera() {
+  autoCamera.value = false;
+  clearCamera();
+}
+
+function clearDetails() {
+  printerInfo.value = undefined;
+  printerFiles.value = undefined;
+  fileFilter.value = '';
+  metadata.value = undefined;
+  project.value = undefined;
+}
+
+function visibilityChanged() {
+  if (document.hidden) {
+    stopCamera();
+    sampledAt.value = 0;
+  }
 }
 
 async function load(retry = false) {
   if (retry && !locked.value) {
     displayError.value = '';
     notice.value = '';
-    clearCamera();
+    stopCamera();
   }
   await execute(async () => {
     if (!selected.value || retry) {
       const current = await request<Config>('config');
-      if (current.selected !== config.value.selected) clearTelemetry();
+      if (current.selected !== config.value.selected) {
+        clearTelemetry();
+        clearDetails();
+      }
       config.value = current;
     }
     refreshError.value = '';
     if (!selected.value) return;
     const current = await request<Status>('status', { device: selected.value.id, retry });
     const previous = snapshot.value;
+    const elapsed = current.timing?.elapsed_seconds;
+    const lastElapsed = previous?.timing?.elapsed_seconds;
     if (current.job !== previous?.job || current.state !== previous?.state
-        || (current.progress != null && previous?.progress != null && current.progress < previous.progress)) clearCamera();
+        || (elapsed != null && lastElapsed != null && elapsed < lastElapsed)
+        || (current.progress != null && previous?.progress != null && current.progress < previous.progress)) stopCamera();
     snapshot.value = current;
+    if (!document.hidden) sampledAt.value = Date.now();
+    if (autoCamera.value && !document.hidden && detail.value === 'dashboard') {
+      try { await readCamera(selected.value.id, false); }
+      catch (error) {
+        stopCamera();
+        displayError.value = error instanceof Error ? error.message : 'unexpected';
+      }
+    }
   }, true);
 }
 
 async function change(type: string, args: Record<string, unknown>, next: typeof detail.value = 'dashboard') {
+  stopCamera();
   const changed = await execute(async () => {
     config.value = await request<Config>(type, args);
     clearTelemetry();
+    clearDetails();
     refreshError.value = '';
     detail.value = next;
     form.value = defaultForm();
@@ -123,6 +196,15 @@ function toggleControls(event: Event) {
   const enabled = field.checked;
   field.checked = selected.value.enabled;
   if (!locked.value) void change('controls', { device: selected.value.id, enabled }, 'settings');
+}
+
+function toggleSend(event: Event) {
+  const printer = selected.value;
+  if (!printer || printer.protocol !== 'moonraker') return;
+  const field = event.target as HTMLInputElement;
+  const enabled = field.checked;
+  field.checked = printer.send_enabled === true;
+  if (!locked.value) void change('send_settings', { device: printer.id, enabled }, 'settings');
 }
 
 function saveForm() {
@@ -147,11 +229,13 @@ function openSettings() {
   form.value = defaultForm();
   detail.value = detail.value === 'dashboard' ? 'settings' : 'dashboard';
   clearTelemetry();
+  clearDetails();
   if (detail.value === 'dashboard') void load();
 }
 
 async function prepare(action: string, event: Event) {
   if (locked.value || detail.value !== 'dashboard' || !selected.value?.enabled || !snapshot.value?.actions?.includes(action)) return;
+  stopCamera();
   commandButton = event.currentTarget as HTMLElement;
   deadline = performance.now() + confirmationWindow;
   const prepared = await execute(async () => {
@@ -207,13 +291,63 @@ async function send() {
   await load();
 }
 
+async function readCamera(device: string, retry: boolean) {
+  const epoch = cameraEpoch;
+  const result = await request<{ jpeg: string }>('camera', { device, retry });
+  if (epoch !== cameraEpoch || document.hidden || detail.value !== 'dashboard' || selected.value?.id !== device) return;
+  jpeg.value = 'data:image/jpeg;base64,' + result.jpeg;
+  capturedAt.value = new Date();
+}
+
 async function capture() {
-  if (locked.value || detail.value !== 'dashboard' || !snapshot.value || !selected.value?.camera_port) return;
+  const printer = selected.value;
+  if (locked.value || detail.value !== 'dashboard' || !snapshot.value || !printer?.camera_port || document.hidden) return;
   await execute(async () => {
     clearCamera();
-    const result = await request<{ jpeg: string }>('camera', { device: selected.value?.id, retry: true });
-    jpeg.value = 'data:image/jpeg;base64,' + result.jpeg;
-    capturedAt.value = new Date();
+    await readCamera(printer.id, true);
+  });
+}
+
+function toggleCamera(event: Event) {
+  if (!(event.target as HTMLInputElement).checked) stopCamera();
+  else if (!locked.value && snapshot.value && selected.value?.camera_port && !document.hidden) autoCamera.value = true;
+}
+
+async function readInfo() {
+  if (locked.value || !selected.value || !snapshot.value) return;
+  const device = selected.value.id;
+  await execute(async () => {
+    printerInfo.value = undefined;
+    printerInfo.value = await request<PrinterInfo>('info', { device, retry: true });
+  });
+}
+
+async function readFiles() {
+  if (locked.value || !selected.value || !snapshot.value) return;
+  const device = selected.value.id;
+  await execute(async () => {
+    printerFiles.value = undefined;
+    metadata.value = undefined;
+    printerFiles.value = await request<PrinterFiles>('files', { device, retry: true });
+  });
+}
+
+async function readMetadata(path: string) {
+  const printer = selected.value;
+  if (locked.value || !snapshot.value || printer?.protocol !== 'moonraker'
+      || !printerFiles.value?.files.some(file => file.path === path)) return;
+  await execute(async () => {
+    metadata.value = undefined;
+    metadata.value = await request<Metadata>('metadata', { device: printer.id, path, retry: true });
+  });
+}
+
+async function readProject() {
+  if (locked.value || !selected.value) return;
+  const device = selected.value.id;
+  await execute(async () => {
+    project.value = undefined;
+    project.value = await request<Project>('project', { device });
   });
 }
 
@@ -232,12 +366,15 @@ function openRemove() {
 const connection = computed(() => snapshot.value ? 'online' : refreshError.value ? 'disconnected' : busy.value && selected.value ? 'connecting' : 'disconnected');
 let timer: ReturnType<typeof setInterval>;
 onMounted(() => {
+  document.addEventListener('visibilitychange', visibilityChanged);
   void load();
   timer = setInterval(() => {
     if (!document.hidden && selected.value && detail.value === 'dashboard' && !locked.value && !refreshError.value) void load();
   }, 5000);
 });
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', visibilityChanged);
+  stopCamera();
   clearInterval(timer);
   clearTimeout(expiry);
 });
@@ -289,7 +426,17 @@ onUnmounted(() => {
           <div v-if="snapshot?.progress != null" class="progress">
             <progress :value="snapshot.progress" max="100" :aria-label="t('currentJob')"></progress><span>{{ fmt(snapshot.progress) }}%</span>
           </div>
-          <p v-if="snapshot?.error_code" class="notice error">{{ t('firmwareError') }} {{ snapshot.error_code }}</p>
+          <dl v-if="snapshot?.timing" class="facts timing">
+            <div v-if="snapshot.timing.elapsed_seconds != null"><dt>{{ t('elapsed') }}</dt><dd>{{ duration(snapshot.timing.elapsed_seconds) }}</dd></div>
+            <div v-if="snapshot.timing.remaining_seconds != null"><dt>{{ t('remaining') }}</dt><dd>{{ duration(snapshot.timing.remaining_seconds) }}</dd></div>
+            <div v-if="snapshot.timing.current_layer != null || snapshot.timing.total_layers != null">
+              <dt>{{ t('layers') }}</dt>
+              <dd>{{ snapshot.timing.current_layer == null ? '—' : fmt(snapshot.timing.current_layer) }} / {{ snapshot.timing.total_layers == null ? '—' : fmt(snapshot.timing.total_layers) }}</dd>
+            </div>
+          </dl>
+          <p v-if="firmwareError" class="notice error">{{ t('firmwareError') }} {{ firmwareError }}</p>
+          <p v-if="snapshot?.diagnostics?.state_message" class="hint wrapped">{{ snapshot.diagnostics.state_message }}</p>
+          <p v-if="snapshot?.diagnostics?.job_message && snapshot.diagnostics.job_message !== snapshot.diagnostics.state_message" class="hint wrapped">{{ snapshot.diagnostics.job_message }}</p>
           <div v-if="snapshot?.actions?.length" class="actions">
             <button v-for="action in snapshot.actions" :key="action" :disabled="locked" class="quiet"
                 :class="{ destructive: action === 'cancel' }" @click="prepare(action, $event)">{{ t(action) }}</button>
@@ -302,6 +449,7 @@ onUnmounted(() => {
             <dl class="temps">
               <div v-for="(temp, sensor) in snapshot?.temps || { nozzle: [null, null], bed: [null, null] }" :key="sensor">
                 <dt>{{ t(sensor) }}</dt>
+                <TemperatureTrend :value="temp[0]" :at="sampledAt" :label="t(sensor) + ' · ' + t('trend')" />
                 <dd>{{ temp[0] == null ? '—' : fmt(temp[0]) + ' °C' }}
                   <small v-if="temp[1] != null">/ {{ fmt(temp[1]) }} °C</small>
                 </dd>
@@ -315,7 +463,10 @@ onUnmounted(() => {
               <figcaption class="hint">{{ t('capturedAt') }} <time :datetime="capturedAt.toISOString()">{{ formatTime(capturedAt) }}</time></figcaption>
             </figure>
             <p v-else class="hint">{{ t(selected.camera_port ? 'cameraEmpty' : 'cameraHelp') }}</p>
-            <button v-if="selected.camera_port" :disabled="locked || !snapshot" class="quiet" @click="capture">{{ t('capture') }}</button>
+            <template v-if="selected.camera_port">
+              <button :disabled="locked || !snapshot" class="quiet" @click="capture">{{ t('capture') }}</button>
+              <label class="check"><input type="checkbox" :checked="autoCamera" :disabled="locked || !snapshot" @change="toggleCamera">{{ t('autoCamera') }}</label>
+            </template>
           </section>
         </div>
 
@@ -339,6 +490,74 @@ onUnmounted(() => {
             </ul>
           </section>
         </section>
+        <section class="panel">
+          <div class="heading section-tools">
+            <h2>{{ t('project') }}</h2>
+            <button class="quiet" :disabled="locked" @click="readProject">{{ t(project ? 'refreshProject' : 'compare') }}</button>
+          </div>
+          <template v-if="project?.status === 'ok' && project.slots.length">
+            <p class="hint">{{ t('projectNote') }}</p>
+            <ul class="slots">
+              <li v-for="slot in project.slots" :key="slot.slot">
+                <div class="slot-title"><i v-if="slot.color" :style="{ backgroundColor: slot.color }" aria-hidden="true"></i>{{ t('slot') }} {{ slot.slot }}</div>
+                <strong>{{ slot.material || t('unread') }}</strong>
+              </li>
+            </ul>
+          </template>
+          <p v-else-if="project" class="hint" role="status">{{ t('noProject') }}</p>
+        </section>
+
+        <div class="grid">
+          <section class="panel">
+            <div class="heading section-tools">
+              <h2>{{ t('printerInfo') }}</h2>
+              <button class="quiet" :disabled="locked || !snapshot" @click="readInfo">{{ t('loadInfo') }}</button>
+            </div>
+            <dl v-if="printerInfo" class="facts">
+              <div v-if="printerInfo.model"><dt>{{ t('model') }}</dt><dd>{{ printerInfo.model }}</dd></div>
+              <div v-if="printerInfo.hostname"><dt>{{ t('hostname') }}</dt><dd>{{ printerInfo.hostname }}</dd></div>
+              <div v-if="printerInfo.firmware_version"><dt>{{ t('software') }}</dt><dd>{{ printerInfo.firmware_version }}</dd></div>
+              <div><dt>{{ t('printerState') }}</dt><dd>{{ t(printerInfo.state) }}</dd></div>
+            </dl>
+            <p v-if="printerInfo?.state_message" class="hint wrapped">{{ printerInfo.state_message }}</p>
+          </section>
+          <section class="panel">
+            <div class="heading section-tools">
+              <h2>{{ t('files') }}</h2>
+              <button class="quiet" :disabled="locked || !snapshot" @click="readFiles">{{ t(printerFiles ? 'reloadFiles' : 'showFiles') }}</button>
+            </div>
+            <template v-if="printerFiles">
+              <p v-if="printerFiles.truncated" class="hint" role="status">{{ t('limits') }}</p>
+              <label v-if="printerFiles.files.length" class="filter">{{ t('filterFiles') }}
+                <input v-model="fileFilter" type="search" maxlength="512">
+              </label>
+              <p v-if="!filteredFiles.length" class="hint" role="status">{{ t(printerFiles.files.length ? 'noMatches' : 'noFiles') }}</p>
+              <ul v-else class="file-list">
+                <li v-for="file in filteredFiles" :key="file.path">
+                  <div>
+                    <strong class="wrapped">{{ file.path }}</strong>
+                    <small v-if="file.size_bytes != null || file.modified_at != null" class="file-facts">
+                      <span v-if="file.size_bytes != null">{{ fileSize(file.size_bytes) }}</span>
+                      <time v-if="file.modified_at != null" :datetime="new Date(file.modified_at * 1000).toISOString()">{{ new Date(file.modified_at * 1000).toLocaleDateString(locale) }}</time>
+                    </small>
+                  </div>
+                  <button v-if="selected.protocol === 'moonraker'" type="button" class="quiet" :disabled="locked"
+                    :aria-label="t('metadata') + ' · ' + file.path" @click="readMetadata(file.path)">{{ t('metadata') }}</button>
+                </li>
+              </ul>
+              <section v-if="metadata && filteredFiles.some(file => file.path === metadata?.path)" class="metadata" aria-live="polite">
+                <h3 class="wrapped">{{ metadata.path }}</h3>
+                <dl class="facts">
+                  <div v-if="metadata.estimated_seconds != null"><dt>{{ t('estimated') }}</dt><dd>{{ duration(metadata.estimated_seconds) }}</dd></div>
+                  <div v-if="metadata.total_layers != null"><dt>{{ t('layers') }}</dt><dd>{{ fmt(metadata.total_layers) }}</dd></div>
+                  <div v-if="metadata.filament_mm != null"><dt>{{ t('filament') }}</dt><dd>{{ unit(metadata.filament_mm, 'millimeter') }}</dd></div>
+                  <div v-if="metadata.slicer"><dt>{{ t('slicer') }}</dt><dd>{{ metadata.slicer }}</dd></div>
+                </dl>
+                <p v-if="metadata.estimated_seconds == null && metadata.total_layers == null && metadata.filament_mm == null && !metadata.slicer" class="hint">{{ t('noMetadata') }}</p>
+              </section>
+            </template>
+          </section>
+        </div>
       </template>
     </template>
     <template v-else-if="detail === 'settings'">
@@ -356,6 +575,13 @@ onUnmounted(() => {
             {{ t('controls') }} · {{ selected.label }}
           </label>
           <p class="hint">{{ t('controlHelp') }}</p>
+          <template v-if="selected.protocol === 'moonraker'">
+            <label class="check">
+              <input type="checkbox" :checked="selected.send_enabled === true" :disabled="busy" aria-describedby="send-help" @change="toggleSend">
+              {{ t('sendSetting') }} · {{ selected.label }}
+            </label>
+            <p id="send-help" class="hint">{{ t('sendHelp') }}</p>
+          </template>
           <button class="quiet destructive" :disabled="busy" @click="openRemove">{{ t('remove') }} · {{ selected.label }}</button>
         </template>
       </section>
@@ -459,6 +685,20 @@ progress::-webkit-progress-value { background: var(--oui-primary); border-radius
 .temps { margin: 0; display: grid; gap: 10px; }
 .temps > div { display: flex; gap: 9px; justify-content: space-between; align-items: baseline; }
 .temps dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.temps dt { flex: 1; }
+.facts { display: grid; gap: 8px; margin: 0; }
+.facts > div { min-width: 0; }
+.facts dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.timing { display: flex; flex-wrap: wrap; gap: 10px 24px; }
+.timing dd { font-weight: 700; }
+.section-tools { flex-wrap: wrap; }
+.wrapped { overflow-wrap: anywhere; }
+.filter { display: grid; gap: 4px; min-width: 0; }
+.file-list { display: grid; list-style: none; margin: 0; padding: 0; max-height: 22rem; overflow: auto; }
+.file-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: space-between; border-bottom: 1px solid var(--oui-border); padding: 8px 0; }
+.file-list li > div { min-width: 0; }
+.file-facts { display: flex; flex-wrap: wrap; gap: 8px; }
+.metadata { display: grid; gap: 8px; background: var(--oui-inset); padding: 8px; border-radius: 8px; }
 .slots, .saved { list-style: none; padding: 0; margin: 0; }
 .slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr)); gap: 8px; margin-top: 8px; }
 .slots li { background: var(--oui-inset); border-radius: 8px; padding: 8px; overflow-wrap: anywhere; }

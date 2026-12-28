@@ -3,7 +3,7 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from crealitycontrol import PageBridge
 from crealitycontrol.control import MAX_CONFIG_BYTES, Control, Device, Fault, Store
@@ -43,6 +43,119 @@ class Tests(unittest.TestCase):
             "save", {"label": "Workshop", "host": "192.168.2.100"}
         )
         self.id = self.saved["selected"]
+
+    def moonraker(self):
+        saved = self.control.handle(
+            "save",
+            {
+                "device": self.id,
+                "label": "Bench",
+                "protocol": "moonraker",
+                "api_key": "SECRET",
+                "send_enabled": True,
+                "enabled": True,
+            },
+        )
+        self.assertFalse(saved["printers"][0]["send_enabled"])
+        self.assertFalse(saved["printers"][0]["enabled"])
+        return {"device": self.id}
+
+    def test_send_is_separate_persistent_and_target_specific(self):
+        with self.assertRaisesRegex(Fault, "unsupported"):
+            self.control.handle("send_settings", {"device": self.id, "enabled": True})
+        args = self.moonraker()
+        self.control.handle("send_settings", {**args, "enabled": True})
+        device = Store(self.path).devices[self.id]
+        self.assertTrue(device.send_enabled)
+        self.assertFalse(device.enabled)
+        edits = {**args, "label": "New label", "protocol": "moonraker"}
+        self.control.handle("save", edits)
+        self.assertTrue(Store(self.path).devices[self.id].send_enabled)
+        for change in (
+            {"host": "10.1.2.3"},
+            {"port": 7126},
+            {"api_key": "another"},
+            {"clear_key": True},
+            {"protocol": "native"},
+        ):
+            self.assertFalse(Device.create({**edits, **change}, device).send_enabled)
+        self.control.handle("controls", {**args, "enabled": True})
+        self.control.handle("send_settings", {**args, "enabled": False})
+        restored = Store(self.path).devices[self.id]
+        self.assertTrue(restored.enabled)
+        self.assertFalse(restored.send_enabled)
+        self.control.handle("save", {"host": "10.1.2.3", "label": "Other"})
+        with self.assertRaisesRegex(Fault, "target_changed"):
+            self.control.handle("send_settings", {**args, "enabled": True})
+
+    def test_send_setting_missing_or_malformed(self):
+        old = json.loads(self.path.read_text())
+        del old["devices"][0]["send_enabled"]
+        self.path.write_text(json.dumps(old))
+        self.assertFalse(Store(self.path).devices[self.id].send_enabled)
+        for invalid in (True, "true", 1, None):
+            old["devices"][0]["send_enabled"] = invalid
+            self.path.write_text(json.dumps(old))
+            with self.assertRaisesRegex(Fault, "storage"):
+                Store(self.path)
+
+    def test_metadata_is_read_only_for_current_unredacted_listing(self):
+        args = self.moonraker()
+        path = "jobs/plate.gcode"
+        file = {**args, "path": path}
+        self.printer.files = Mock(
+            return_value={
+                "truncated": False,
+                "files": [
+                    {"path": "SECRET.gcode"},
+                    {"path": "192.168.2.100.gcode"},
+                    {"path": path},
+                ],
+            }
+        )
+        self.printer.file_metadata = Mock(
+            return_value={"path": path, "slicer": "SECRET"}
+        )
+        with self.assertRaisesRegex(Fault, "invalid_file"):
+            self.control.handle("metadata", file)
+        listing = self.control.handle("files", args)
+        self.assertEqual(listing, {"truncated": False, "files": [{"path": path}]})
+        with self.assertRaisesRegex(Fault, "invalid_file"):
+            self.control.handle("metadata", {**file, "path": "SECRET.gcode"})
+        metadata = self.control.handle("metadata", file)
+        self.assertEqual(metadata, {"path": path, "slicer": "[redacted]"})
+        with (
+            patch.object(self.printer, "sample", side_effect=Fault("offline")),
+            self.assertRaisesRegex(Fault, "offline"),
+        ):
+            self.control.handle("status", args)
+        with self.assertRaisesRegex(Fault, "invalid_file"):
+            self.control.handle("metadata", file)
+        self.printer.file_metadata.assert_called_once()
+        self.assertEqual(self.printer.calls, [])
+
+    def test_project_on_caller_thread_and_private_echoes(self):
+        args = self.moonraker()
+        self.printer.info = Mock(return_value={"model": "SECRET-192.168.2.100"})
+        self.assertEqual(
+            self.control.handle("info", args), {"model": "[redacted]-[redacted]"}
+        )
+        self.printer.job = "SECRET-192.168.2.100.gcode"
+        status = self.control.handle("status", args)
+        self.assertNotIn("SECRET", str(status))
+        self.assertNotIn("192.168.2.100", str(status))
+        messages = []
+        bridge = PageBridge(messages.append, self.control)
+        with (
+            patch("crealitycontrol.Thread", side_effect=AssertionError),
+            patch("crealitycontrol.project.read", return_value={"slots": []}) as read,
+        ):
+            bridge.receive({"type": "project", "id": 1, "args": args})
+            bridge.receive({"type": "project", "id": 2, "args": {"device": "xyz"}})
+            read.assert_called_once()
+        self.assertEqual(messages[0]["result"], {"slots": []})
+        self.assertEqual(messages[1]["error"], "select_printer")
+        self.assertFalse(bridge.busy.locked())
 
     def test_address_validation(self):
         for host in (

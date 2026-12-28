@@ -47,9 +47,22 @@ Choose a saved printer in **Overview**. The visible dashboard refreshes every fi
 | Creality LAN | Job state, filename, progress, nozzle, bed and chamber temperatures, reported error code, and CFS telemetry when the firmware provides it. With a compatible JPEG camera and a configured port, capture a snapshot on demand. Try port 8080 for K1-family firmware that serves `/?action=snapshot`. |
 | Moonraker | Job state, filename, progress, nozzle and bed temperatures from Klipper. For a JPEG camera proxied on the same printer IP, set its HTTP port if it serves `/webcam/?action=snapshot`. |
 
-K1 and K1 Max have public reports for the stock WebSocket path. Firmware variants, including K1C/K1 SE, Ender-3 V3, Hi and K2, need to expose the same plaintext WebSocket fields for this plugin to work. Their compatibility is unverified. Some newer Creality firmware requires a different secure protocol. The Moonraker option requires a separately configured Klipper/Moonraker installation, and stock CFS data is available only through the supported Creality payload.
+K1 and K1 Max have public reports for the stock WebSocket path. Firmware variants, including K1C/K1 SE, Ender-3 V3, Hi and K2, need to expose the same plaintext WebSocket fields for this plugin to work. Their compatibility is unverified. Some newer Creality firmware requires a different secure protocol. Moonraker requires an existing Klipper/Moonraker installation. A Creality Hi with the optional Klipper `box` extension can also report CFS slots. Only the PLA and PETG codes observed in the [published Hi sample](docs/moonraker-cfs.md) are recognized over Moonraker. The K1 Max illustration makes no CFS compatibility claim.
 
-**Pause, resume and cancel** start disabled for each printer. Select **Allow print controls** in **Settings** only when ready to test that printer. When a supported action is available, open its confirmation and check the named printer and job. The confirmation expires after 20 seconds. The plugin checks the job again before sending the command. A print can still change during transmission. Check the printer before retrying any action with an uncertain result. Commands require a usable job start identity, which some firmware omits. Stock resume is withheld when recovery or an SD-card block is reported. No start, upload, heat, movement, cloud account, or preset changes are included. The plugin page is independent of OrcaSlicer's built-in Device and Print/Send paths.
+- Check elapsed time, layers, diagnostics and up to 30 minutes of temperature readings where available. **Read details** requests identity and firmware information.
+- Choose **Load files** to search up to 200 stored G-code files. On Moonraker, **File details** can show slicer, estimated time, layers and filament length.
+- Use **Read project filaments** to compare configured colors and materials with the reported slots. Repeat after project changes. This [read-only check](docs/project.md) leaves presets and slots untouched.
+- Select **Capture snapshot** for one JPEG or **Refresh snapshots while visible** for new images after successful dashboard updates. Hiding the page or changing jobs turns it off.
+
+## Printer controls
+
+**Pause, resume and cancel** start disabled for each printer. Select **Allow print controls** in **Settings** only when ready to test that printer. When a supported action is available, open its confirmation and check the named printer and job. The confirmation expires after 20 seconds. The plugin checks the job again before sending the command. A print can still change during transmission. Check the printer before retrying any action with an uncertain result. Commands require a usable job start identity, which some firmware omits. Stock resume is withheld when recovery or an SD-card block is reported. There are no start, heater, motion, cloud account or preset editing commands.
+
+## Device tab and Send
+
+The plugin page works independently. On OrcaSlicer builds with the printer agent API, a machine preset using `printer_agent = crealitycontrol` can also show a saved printer in **Device**. Select the target separately in OrcaSlicer.
+
+For **Moonraker only**, enable **Allow G-code transfer** under **Settings** for the intended printer. Restart OrcaSlicer and authorize access to its temporary sliced files. Explicit **Send** stores the selected plate under a new name in `gcodes`. It does not start or queue a print. Transfer is independent of pause, resume and cancel. After a timeout or cancellation, inspect the file list before sending again. Native Creality LAN transfer and **Print** remain unavailable. See [setup and workflow comparison](docs/device.md) and [firmware evidence](docs/compatibility.md).
 
 ## Local storage and verification
 

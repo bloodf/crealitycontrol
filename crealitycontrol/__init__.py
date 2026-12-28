@@ -4,6 +4,7 @@ from pathlib import Path
 from pkgutil import get_data
 from threading import Lock, Thread
 
+from . import agent, project
 from .control import Control, Device, Store
 from .protocol import Fault
 
@@ -35,16 +36,22 @@ def installed_storage():
     return Path(*root[: top + 1], "plugin_data", *rel, CONFIG_FILE)
 
 
-def stored_origins():
+def stored_permissions():
     try:
-        return sorted(
-            {
-                "http://" + device.host
-                for device in Store(installed_storage()).devices.values()
-            }
-        )
+        devices = Store(installed_storage()).devices.values()
     except Fault:
-        return []
+        devices = ()
+    permissions = {
+        "threading": True,
+        "network": sorted({"http://" + d.host for d in devices}),
+    }
+    if agent.CrealityAgent is not None and any(d.send_enabled for d in devices):
+        from .transfer import job_read_grants
+
+        grants = job_read_grants()
+        if grants:
+            permissions["fs_read"] = grants
+    return permissions
 
 
 class PageBridge:
@@ -76,13 +83,24 @@ class PageBridge:
             if not self.control.closed.is_set():
                 self.post({"type": "reply", "id": id, **values})
 
-        if kind in ("select", "remove", "save", "controls", "dismiss"):
+        if kind in ("select", "remove", "save", "controls", "send_settings", "dismiss"):
             self.control.revoked.set()
             self.control.confirmation = None
         if not self.busy.acquire(blocking=False):
             reply(error="busy")
             return
 
+        if kind == "project":
+            try:
+                self.control._selected(args)
+                result = project.read(getattr(orca, "host", None))
+            except Fault as exc:
+                reply(error=str(exc))
+            else:
+                reply(result=result)
+            finally:
+                self.busy.release()
+            return
         if kind == "prepare":
             self.control.revoked.clear()
 
@@ -103,7 +121,8 @@ class PageBridge:
 
         try:
             if kind == "save" or (
-                kind in ("status", "camera", "prepare") and args.get("retry") is True
+                kind in ("status", "camera", "prepare", "files", "metadata", "info")
+                and args.get("retry") is True
             ):
                 if kind == "save":
                     prior = self.control._device(args) if args.get("device") else None
@@ -171,5 +190,10 @@ if orca is not None:
     @orca.plugin
     class CrealityControl(orca.base):
         def register_capabilities(self):
-            orca.request_permissions(threading=True, network=stored_origins())
+            agent.SEND_REGISTERED = False
+            permissions = stored_permissions()
+            orca.request_permissions(**permissions)
+            agent.SEND_REGISTERED = "fs_read" in permissions
             orca.register_capability(CrealityPage)
+            if agent.CrealityAgent is not None:
+                orca.register_capability(agent.CrealityAgent)

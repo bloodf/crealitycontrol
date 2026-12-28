@@ -46,15 +46,27 @@ Em **Configurações**, edite ou remova a impressora e escolha o idioma da pági
 | Creality LAN | Estado, arquivo, progresso, temperaturas do bico, da mesa e da câmara, código de erro e informações do CFS quando fornecidas pelo firmware. |
 | Moonraker | Estado, arquivo, progresso e temperaturas do bico e da mesa pelo Klipper. |
 
-Há relatos públicos do protocolo local na K1 e na K1 Max. K1C, K1 SE, Ender-3 V3, Hi e K2 dependem dos mesmos campos de WebSocket. A compatibilidade física ainda não foi confirmada. Alguns firmwares usam um protocolo diferente. Os dados do CFS opcional dependem da conexão Creality LAN.
+Há relatos públicos do protocolo local na K1 e na K1 Max. K1C, K1 SE, Ender-3 V3, Hi e K2 dependem dos mesmos campos de WebSocket. A compatibilidade física ainda não foi confirmada. Alguns firmwares usam um protocolo diferente. O CFS pode aparecer pelo protocolo nativo ou pelo Moonraker com a extensão `box` do Klipper. Nesse segundo caso, a leitura reconhece somente os códigos de PLA e PETG da [captura pública da Creality Hi](docs/moonraker-cfs.md). A ilustração da K1 Max não indica suporte ao CFS.
 
-Para usar **Capturar imagem**, configure a porta HTTP de uma câmera no mesmo endereço da impressora. A rota de imagem JPEG é `/?action=snapshot` na conexão nativa e `/webcam/?action=snapshot` no Moonraker. Alguns firmwares da família K1 usam a porta 8080.
+- Consulte o tempo decorrido, as camadas, o diagnóstico e até 30 minutos de temperaturas. **Ler detalhes** consulta a identificação e o firmware.
+- Use **Listar arquivos** para pesquisar até 200 arquivos G-code salvos. No Moonraker, **Detalhes do arquivo** pode mostrar fatiador, tempo estimado, camadas e consumo de filamento.
+- Use **Ler filamentos do projeto** para comparar cores e materiais com os slots informados. Repita após mudar o projeto. A [leitura](docs/project.md) preserva os perfis e a atribuição dos slots.
+
+Para usar **Capturar imagem**, configure a porta HTTP de uma câmera no mesmo endereço da impressora. A rota de imagem JPEG é `/?action=snapshot` na conexão nativa e `/webcam/?action=snapshot` no Moonraker. Alguns firmwares da família K1 usam a porta 8080. Ative **Atualizar imagens com o painel visível** para receber uma imagem a cada atualização bem-sucedida. Ocultar o painel ou trocar de trabalho desativa essa opção.
 
 ## Comandos e privacidade
 
 Pausa, retomada e cancelamento começam desativados para cada impressora. Em **Configurações**, marque **Permitir comandos de impressão** apenas quando puder conferir a máquina. Confira a impressora e o trabalho antes de confirmar. O plugin exige uma identificação de início da impressão, que alguns firmwares omitem. A confirmação expira em 20 segundos. A conexão nativa bloqueia a retomada quando há recuperação ou bloqueio do cartão SD.
 
-O plugin confere o trabalho novamente antes de enviar o comando, mas a impressão pode mudar durante a transmissão. Se a resposta for incerta, confira a impressora antes de tentar de novo. A página funciona de forma independente das funções nativas de dispositivo, impressão e envio. Não inicia trabalhos, envia arquivos, aquece, move eixos nem altera perfis.
+O plugin confere o trabalho novamente antes de enviar o comando, mas a impressão pode mudar durante a transmissão. Se a resposta for incerta, confira a impressora antes de tentar de novo. O plugin não inicia impressões, aquece, move eixos nem altera perfis.
+
+## Aba Dispositivo e envio
+
+O painel funciona de forma independente. Se o OrcaSlicer oferecer a API de agentes de impressora, um perfil com `printer_agent = crealitycontrol` permite acompanhar uma máquina salva na aba **Dispositivo**. Selecione a impressora também nessa aba.
+
+Somente no **Moonraker**, ative **Permitir envio de G-code** para a impressora desejada em **Configurações**. Reinicie o OrcaSlicer e autorize a leitura dos arquivos temporários de fatiamento. **Enviar** grava a mesa escolhida com um nome novo em `gcodes`, sem iniciar nem enfileirar a impressão. Essa permissão independe dos comandos de pausa, retomada e cancelamento. Se o envio expirar ou for cancelado, confira a lista de arquivos antes de repetir. O envio pela conexão Creality LAN e o comando **Imprimir** continuam indisponíveis. Consulte a [comparação com outros plugins](docs/device.md) e os [limites por firmware](docs/compatibility.md).
+
+## Armazenamento local
 
 Os dados ficam em `printers.json` no armazenamento privado do plugin, com permissão `0600` em sistemas POSIX. A chave de API do Moonraker nunca volta à página nem vai para a câmera. HTTP e WebSocket locais trafegam sem criptografia. Use uma rede de confiança. O plugin só aceita endereços IPv4 privados cadastrados manualmente e não usa DNS, descoberta de dispositivos ou redirecionamentos.
 

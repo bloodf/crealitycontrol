@@ -17,19 +17,19 @@ Select **Add printer**. Enter a name and the private IPv4 address. **Creality LA
 
 ## Follow the job
 
-Check the file, progress and nozzle and bed temperatures. When a compatible camera is available on the same printer IP, set its port and select **Capture snapshot** for one JPEG.
+Check the job, layers and temperature history. Use **Read details** for firmware information and **Load files** to search stored G-code. Set a compatible camera port and choose **Capture snapshot** or **Refresh snapshots while visible**.
 
 ![Current print and progress](https://raw.githubusercontent.com/bloodf/crealitycontrol/main/assets/orca-cloud/crealitycontrol-feature-02-status-en.png)
 
 ## Check the filament
 
-The optional CFS view needs Creality LAN and compatible firmware. It shows materials, colors and remaining amounts when reported. Models using different protocols may not connect.
+Creality LAN can report CFS materials, colors and remaining amounts. The optional Klipper box extension on Creality Hi can report PLA and PETG over Moonraker. Choose **Read project filaments** to compare with OrcaSlicer without changing presets.
 
 ![Reported filament slots](https://raw.githubusercontent.com/bloodf/crealitycontrol/main/assets/orca-cloud/crealitycontrol-feature-03-cfs-en.png)
 
 ## Confirm each command
 
-Controls start disabled. Choose **Allow print controls** in **Settings** to enable pause, resume and cancel for a printer. Check the printer and current file within 20 seconds. Commands require the printer to identify the job. Check the printer before retrying. This page cannot start prints or upload files.
+Controls start disabled. Choose **Allow print controls** in **Settings** to enable pause, resume and cancel for a printer. Check the printer and current file within 20 seconds. Commands require the printer to identify the job. Check the printer before retrying. Compatible builds can monitor saved printers through the crealitycontrol agent in **Device**. **Allow G-code transfer** is separate and off by default. On Moonraker, enable it and restart OrcaSlicer to authorize access to sliced files. **Send** stores a plate without starting or queueing it. Check stored files after an interrupted transfer.
 
 ![Confirmation for the selected job](https://raw.githubusercontent.com/bloodf/crealitycontrol/main/assets/orca-cloud/crealitycontrol-feature-04-controls-en.png)
 
