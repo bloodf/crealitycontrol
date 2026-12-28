@@ -49,7 +49,9 @@ class AgentTests(unittest.TestCase):
             plugin=types.SimpleNamespace(storage=lambda: str(self.folder))
         )
         self.orca.printer_agent = types.SimpleNamespace(
-            PrinterAgentBase=type("Base", (), {}), AgentInfo=AgentInfo
+            PrinterAgentBase=type("Base", (), {}),
+            AgentInfo=AgentInfo,
+            FilamentSyncMode=types.SimpleNamespace(Subscription=object()),
         )
         self.module = self.load_agent(self.orca)
         self.module.SEND_REGISTERED = True
@@ -136,6 +138,150 @@ class AgentTests(unittest.TestCase):
         self.assertIsNone(self.load_agent(minimal).CrealityAgent)
         self.assertEqual(self.agent.get_agent_info().id, "crealitycontrol")
         self.assertEqual(self.agent.get_agent_info().version, "1.2.3")
+        self.assertIs(
+            self.agent.get_filament_sync_mode(),
+            self.orca.printer_agent.FilamentSyncMode.Subscription,
+        )
+
+    def cfs_status(self, view, device_id=SECOND):
+        device = self.agent._devices()[device_id]
+        return json.loads(self.module._status(device, view, False))["print"]["ams"]
+
+    def test_native_cfs_reports_each_address_once_and_clears_missing_modules(self):
+        from _crealitycontrol_isolated.protocol import native_view
+
+        slot = {
+            "id": 0,
+            "type": "PLA",
+            "name": "Generic PLA-Silk",
+            "color": "#0f7b30f",
+            "state": 2,
+        }
+        unit = {
+            "id": 1,
+            "state": 1,
+            "type": 0,
+            "materials": [
+                slot,
+                dict(slot, id=2, state=0),
+                dict(
+                    slot,
+                    id=3,
+                    type="PETG",
+                    name="Generic PETG",
+                    color="#0000000",
+                    state=1,
+                ),
+            ],
+        }
+        raw = {"state": 0, "boxsInfo": {"materialBoxs": [unit, dict(unit, id=4)]}}
+        data = self.cfs_status(native_view(raw))
+        self.assertEqual(
+            (data["ams_exist_bits"], data["tray_exist_bits"]), ("9", "9009")
+        )
+        first, fourth = data["ams"]
+        self.assertEqual(
+            [first["id"], fourth["id"], fourth["display_name"]], ["0", "3", "CFS 4"]
+        )
+        a, b, c, d = fourth["tray"]
+        self.assertEqual([tray["id"] for tray in fourth["tray"]], list("0123"))
+        self.assertEqual(
+            (a["tray_type"], a["tray_info_idx"], a["tray_color"]),
+            ("PLA", "OFesA6rF", "F7B30FFF"),
+        )
+        self.assertEqual((d["tray_info_idx"], d["cols"]), ("OFYPdQJh", ["000000FF"]))
+        self.assertNotIn("tray_slot_placeholder", a)
+        for tray in [b, c]:
+            self.assertEqual(
+                (tray["tray_slot_placeholder"], tray["tray_color"]), ("1", "00000000")
+            )
+        raw["boxsInfo"]["materialBoxs"] = [dict(unit, materials=[])]
+        empty = self.cfs_status(native_view(raw))
+        self.assertEqual(
+            (empty["ams_exist_bits"], empty["tray_exist_bits"]), ("1", "0")
+        )
+        self.assertEqual(
+            self.cfs_status(native_view({"state": 0})),
+            {
+                "ams": [],
+                "ams_exist_bits": "0",
+                "tray_exist_bits": "0",
+                "calibrate_remain_flag": False,
+            },
+        )
+
+    def test_unknown_or_conflicting_cfs_reports_cannot_pick_a_preset(self):
+        from _crealitycontrol_isolated.protocol import native_view
+
+        slot = {"id": 0, "type": "PLA", "color": "#00ff00"}
+        unit = {
+            "id": 1,
+            "type": 0,
+            "state": 1,
+            "materials": [
+                slot,
+                dict(slot, id=1, state=1, name="PLA+"),
+                dict(slot, id=2, state=2, name="PETG"),
+                dict(slot, id=3, state=1, color=""),
+            ],
+        }
+        raw = {"state": 0, "boxsInfo": {"materialBoxs": [unit]}}
+        data = self.cfs_status(native_view(raw))
+        self.assertEqual(data["tray_exist_bits"], "E")
+        trays = data["ams"][0]["tray"]
+        self.assertTrue(all(t["tray_info_idx"] == "" for t in trays))
+        self.assertTrue(all(t["tray_slot_placeholder"] == "1" for t in trays))
+        self.assertEqual(
+            [t["tray_color"] for t in trays],
+            ["00000000", "00FF00FF", "00FF00FF", "00000000"],
+        )
+        unit.pop("state")
+        self.assertEqual(self.cfs_status(native_view(raw))["ams"], [])
+        unit.update(id=0, state=1)
+        self.assertEqual(self.cfs_status(native_view(raw))["ams"], [])
+
+    def test_invalid_labels_do_not_turn_into_a_generic_profile(self):
+        from _crealitycontrol_isolated.protocol import native_view
+
+        slot = {"id": 0, "state": 1, "type": "PLA", "color": "#FFFFFF"}
+        unit = {
+            "id": 1,
+            "type": 0,
+            "state": 1,
+            "materials": [
+                dict(slot, name="P\nLA"),
+                dict(slot, id=1, name=8),
+                dict(slot, id=2, name="PLA" + " " * 78 + "CF"),
+                dict(slot, id=3, type="P\nLA"),
+            ],
+        }
+        data = self.cfs_status(
+            native_view({"state": 0, "boxsInfo": {"materialBoxs": [unit]}})
+        )
+        self.assertEqual(data["tray_exist_bits"], "F")
+        self.assertTrue(all(t["tray_info_idx"] == "" for t in data["ams"][0]["tray"]))
+
+    def test_hi_connected_t2_retains_position_without_a_t1(self):
+        from _crealitycontrol_isolated.protocol import moonraker_view
+
+        box = {
+            "state": "connect",
+            "T2": {
+                "state": "connect",
+                "material_type": ["-1", "000003", "unknown", "000001"],
+                "color_value": ["-1", "0000000", "0AAAAAA", "0abcdef"],
+            },
+        }
+        status = {"status": {"box": box, "print_stats": {"state": "standby"}}}
+        data = self.cfs_status(moonraker_view(status), FIRST)
+        self.assertEqual((data["ams_exist_bits"], data["tray_exist_bits"]), ("2", "A0"))
+        (unit,) = data["ams"]
+        self.assertEqual(
+            [t["tray_color"] for t in unit["tray"]],
+            ["00000000", "000000FF", "00000000", "ABCDEFFF"],
+        )
+        box["state"] = "disconnect"
+        self.assertEqual(self.cfs_status(moonraker_view(status), FIRST)["ams"], [])
 
     def test_saved_discovery_and_manual_bind(self):
         rows = []

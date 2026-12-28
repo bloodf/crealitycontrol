@@ -7,7 +7,7 @@ import TemperatureTrend from './TemperatureTrend.vue';
 
 type Printer = { id: string; label: string; protocol: string; port: number; camera_port: number; has_key: boolean; enabled: boolean; send_enabled?: boolean };
 type Config = { printers: Printer[]; selected: string };
-type Slot = { id: number; type: string; name: string; color: string; percent: number | null };
+type Slot = { id: number; state?: number | null; type: string; name: string; color: string; percent: number | null };
 type Status = { state: string; job: string; progress: number | null; temps: Record<string, [number | null, number | null]>;
   boxes: { id: number; temperature: number | null; humidity: number | null; slots: Slot[] }[]; error_code: string; actions?: string[];
   timing?: { elapsed_seconds: number | null; remaining_seconds: number | null; current_layer: number | null; total_layers: number | null };
@@ -484,7 +484,7 @@ onUnmounted(() => {
             <ul class="slots">
               <li v-for="slot in box.slots" :key="slot.id">
                 <div class="slot-title"><i v-if="slot.color" :style="{ backgroundColor: slot.color }"></i>{{ t('slot') }} {{ slot.id + 1 }}</div>
-                <strong>{{ slot.type || slot.name || t('unread') }}</strong>
+                <strong>{{ slot.state === 0 ? t('emptySlot') : slot.type || slot.name || t('unread') }}</strong>
                 <small v-if="slot.percent != null">{{ fmt(slot.percent) }}%</small>
               </li>
             </ul>

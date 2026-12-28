@@ -62,6 +62,8 @@ K1 and K1 Max have public reports for the stock WebSocket path. Firmware variant
 
 The plugin page works independently. On OrcaSlicer builds with the printer agent API, a machine preset using `printer_agent = crealitycontrol` can also show a saved printer in **Device**. Select the target separately in OrcaSlicer.
 
+The agent reports slots from a connected CFS unit on native LAN or a supported Creality Hi Moonraker setup for [manual filament sync](docs/device.md#filament-sync). Verify each position, color and profile in OrcaSlicer before slicing. An empty or unknown slot can receive a default profile from the slicer.
+
 For **Moonraker only**, enable **Allow G-code transfer** under **Settings** for the intended printer. Restart OrcaSlicer and authorize access to its temporary sliced files. Explicit **Send** stores the selected plate under a new name in `gcodes`. It does not start or queue a print. Transfer is independent of pause, resume and cancel. After a timeout or cancellation, inspect the file list before sending again. Native Creality LAN transfer and **Print** remain unavailable. See [setup and workflow comparison](docs/device.md) and [firmware evidence](docs/compatibility.md).
 
 ## Local storage and verification

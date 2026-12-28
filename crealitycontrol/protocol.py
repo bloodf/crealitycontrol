@@ -55,6 +55,7 @@ NATIVE_FIELDS = {
     "targetBedTemp0",
     "boxTemp",
     "boxsInfo",
+    "cfsConnect",
     "err",
     "sdCardStatus",
     "sdCardResumeBlocked",
@@ -136,50 +137,82 @@ def timing(elapsed, remaining, current, total):
     }
 
 
+def _cfs_records(raw, highest_id, limit):
+    # Never choose between two reports for one physical address.
+    if not isinstance(raw, list) or len(raw) > limit:
+        return {}
+    records = {}
+    for item in raw:
+        ident = integer(obj(item).get("id"), 0, highest_id)
+        if ident is not None:
+            records[ident] = None if ident in records else item
+    return {key: value for key, value in sorted(records.items()) if value is not None}
+
+
+def _cfs_color(value):
+    if not isinstance(value, str):
+        return ""
+    color = value.removeprefix("#")
+    if re.fullmatch("0[0-9a-fA-F]{6}", color):
+        color = color[1:]
+    if re.fullmatch("[0-9a-fA-F]{6}([0-9a-fA-F]{2})?", color):
+        return "#" + color[:6].upper()
+    return ""
+
+
 def cfs_boxes(raw):
+    data = obj(raw)
+    if integer(data.get("enable", 1), 0, 1) != 1:
+        return []
     boxes = []
-    for item in entries(obj(raw).get("materialBoxs"), 16):
-        box = obj(item)
+    units = _cfs_records(data.get("materialBoxs"), 4, 16)
+    for box_id, box in units.items():
         if type(box.get("type")) is not int or box["type"] != 0:
             continue
-        box_id = number(box.get("id"), 0, 255)
-        if (
-            box_id is None
-            or int(box_id) != box_id
-            or any(b["id"] == int(box_id) for b in boxes)
-        ):
+        # Native CFS units use 1..4. Keep lone, legacy type-0/id-0 reports page-only.
+        if box_id == 0 and len(units) != 1:
+            continue
+        connected = integer(box.get("state"), 0, 1)
+        if "state" in box and connected != 1:
             continue
         slots = []
-        for raw_slot in entries(box.get("materials"), 8):
-            slot = obj(raw_slot)
-            slot_id = number(slot.get("id"), 0, 3)
-            if (
-                slot_id is None
-                or int(slot_id) != slot_id
-                or any(s["id"] == int(slot_id) for s in slots)
-            ):
+        for slot_id, slot in _cfs_records(box.get("materials"), 3, 8).items():
+            state = integer(slot.get("state"), 0, 2)
+            if "state" in slot and state is None:
                 continue
-            color = label(slot.get("color"), 10).lstrip("#")
+            if state == 0:
+                slot = {}  # An empty slot can retain the previous spool's RFID data.
+            # Truncation or stripping controls could turn a variant into a different preset.
+            kind, name = slot.get("type", ""), slot.get("name", "")
+            if not (
+                isinstance(kind, str)
+                and len(kind) <= 32
+                and kind.isprintable()
+                and isinstance(name, str)
+                and len(name) <= 80
+                and name.isprintable()
+            ):
+                kind = name = ""
             slots.append(
                 {
-                    "id": int(slot_id),
-                    "type": label(slot.get("type"), 32),
-                    "name": label(slot.get("name"), 80),
-                    "color": "#" + color[:6]
-                    if re.fullmatch("[0-9a-fA-F]{6}([0-9a-fA-F]{2})?", color)
-                    else "",
+                    "id": slot_id,
+                    "state": state,
+                    "type": kind.strip(),
+                    "name": name.strip(),
+                    "color": _cfs_color(slot.get("color")),
                     "percent": number(slot.get("percent"), 0, 100),
                 }
             )
         boxes.append(
             {
-                "id": int(box_id),
+                "id": max(0, box_id - 1),
+                "connected": box_id > 0 and connected == 1,
                 "temperature": temp(box.get("temp")),
                 "humidity": number(box.get("humidity"), 0, 100),
-                "slots": sorted(slots, key=lambda item: item["id"]),
+                "slots": slots,
             }
         )
-    return sorted(boxes, key=lambda item: item["id"])
+    return boxes
 
 
 def moonraker_cfs_boxes(raw):
@@ -258,7 +291,9 @@ def native_view(raw):
             "bed": [temp(raw.get("bedTemp0")), temp(raw.get("targetBedTemp0"))],
             "chamber": [temp(raw.get("boxTemp")), None],
         },
-        "boxes": cfs_boxes(raw.get("boxsInfo")),
+        "boxes": cfs_boxes(raw.get("boxsInfo"))
+        if integer(raw.get("cfsConnect", 1), 0, 1) == 1
+        else [],
         "error_code": str(int(err)) if err is not None else "",
         "timing": timing(
             raw.get("printJobTime"),

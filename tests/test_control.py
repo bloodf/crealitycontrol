@@ -305,6 +305,100 @@ class Tests(unittest.TestCase):
         self.assertNotIn("/data", repr(sample["job"]))
         self.assertNotIn("run", repr(native_view({"state": 1})))
 
+    def test_cfs_preserves_physical_positions_and_discards_stale_rfid(self):
+        slot = {"id": 2, "state": 2, "color": "#0abc123", "type": "PLA", "percent": 72}
+        unit = {
+            "type": 0,
+            "state": 1,
+            "id": 1,
+            "materials": [
+                slot,
+                dict(slot, id=0, state=0, name="Old RFID spool"),
+                dict(slot, id=3, color="0000000", state=1),
+            ],
+        }
+        raw = {
+            "state": 0,
+            "cfsConnect": 1,
+            "boxsInfo": {
+                "enable": 1,
+                "materialBoxs": [
+                    {"type": 1, "id": 0, "materials": [slot]},
+                    dict(unit, id=4),
+                    unit,
+                    dict(unit, id=2, state=0),
+                ],
+            },
+        }
+        a, d = native_view(raw)["boxes"]
+        self.assertEqual((a["id"], d["id"]), (0, 3))
+        empty, loaded, black = a["slots"]
+        self.assertEqual(
+            empty,
+            {"id": 0, "state": 0, "type": "", "name": "", "color": "", "percent": None},
+        )
+        self.assertEqual(
+            (loaded["id"], loaded["color"], loaded["percent"]), (2, "#ABC123", 72)
+        )
+        self.assertEqual(black["color"], "#000000")
+        self.assertFalse(native_view(dict(raw, cfsConnect=0))["boxes"])
+        raw["boxsInfo"]["enable"] = 0
+        self.assertFalse(native_view(raw)["boxes"])
+
+    def test_cfs_never_picks_a_winner_for_conflicting_addresses(self):
+        slot = {"id": 1, "state": 1, "type": "PLA", "color": "#112233FF"}
+        unit = {
+            "type": 0,
+            "state": 1,
+            "id": 3,
+            "materials": [
+                slot,
+                dict(slot, id="1", type="ABS"),
+                dict(slot, id=0),
+                dict(slot, id=2, state=True),
+                dict(slot, id=3, state=99),
+            ],
+        }
+        raw = {
+            "boxsInfo": {
+                "materialBoxs": [
+                    unit,
+                    dict(unit, id=4),
+                    dict(unit, id=4, materials=[]),
+                ]
+            }
+        }
+        (box,) = native_view(raw)["boxes"]
+        self.assertEqual(box["id"], 2)
+        (only,) = box["slots"]
+        self.assertEqual((only["id"], only["color"]), (0, "#112233"))
+        unit["materials"] = [slot] + [None] * 7 + [slot]
+        self.assertEqual(native_view(raw)["boxes"][0]["slots"], [])
+
+    def test_cfs_color_needs_a_complete_rgb_rgba_or_native_value(self):
+        for color in [
+            "##112233",
+            "#1abcdef",
+            "#0G01010",
+            "112233\n",
+            "000000000",
+            123456,
+            None,
+        ]:
+            with self.subTest(color=color):
+                raw = {
+                    "boxsInfo": {
+                        "materialBoxs": [
+                            {
+                                "type": 0,
+                                "id": 1,
+                                "materials": [{"id": 1, "color": color}],
+                            }
+                        ]
+                    }
+                }
+                self.assertEqual(native_view(raw)["boxes"][0]["slots"][0]["color"], "")
+
     def test_moonraker_uses_total_duration_for_job_identity(self):
         result = {
             "eventtime": 120,

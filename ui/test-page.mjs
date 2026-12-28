@@ -73,7 +73,8 @@ try {
               temps: { nozzle: [205, 210], bed: [58, 60], chamber: [37, null] },
               boxes: [{ id: 0, temperature: 27, humidity: 32, slots: [
                 { id: 0, name: '', type: 'PETG', color: '#4477ee', percent: 65 },
-                { id: 1, name: '', type: 'PLA', color: '#eeeeee', percent: 80 }
+                { id: 1, name: '', type: 'PLA', color: '#eeeeee', percent: 80 },
+                { id: 3, state: 0, name: '', type: '', color: '', percent: null }
               ] }],
               timing: { elapsed_seconds: elapsed, remaining_seconds: 125, current_layer: 4, total_layers: 24 },
               diagnostics: { state_message: 'Stepper sensors ready', job_message: 'Layer change', error_code: '42' },
@@ -137,6 +138,9 @@ try {
   await button('Save printer').click();
   await page.getByText('gear.gcode', { exact: true }).waitFor();
   await page.getByText('PETG', { exact: true }).waitFor();
+  await page.getByText('CFS unit 1', { exact: true }).waitFor();
+  await page.getByText('Empty', { exact: true }).waitFor();
+  assert.equal(await page.locator('.cfs li').last().locator('i, small').count(), 0);
   await page.getByText('4 / 24', { exact: true }).waitFor();
   await page.getByText('Stepper sensors ready', { exact: true }).waitFor();
   await page.getByText('Printer error 42', { exact: true }).waitFor();
@@ -311,6 +315,8 @@ try {
   await page.getByLabel('Language').selectOption('pt-BR');
   await button('Visão geral').click();
   await page.getByText('Trabalho atual', { exact: true }).waitFor();
+  await page.getByText('Unidade CFS 1', { exact: true }).waitFor();
+  await page.getByText('Vazio', { exact: true }).waitFor();
   await button('Listar arquivos').click();
   await page.getByText('Exibindo os primeiros 200 arquivos G-code.').waitFor();
   await button('Ler filamentos do projeto').click();

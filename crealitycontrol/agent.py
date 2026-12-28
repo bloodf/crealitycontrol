@@ -61,6 +61,78 @@ _STATES = {
 }
 
 
+# OrcaFilamentLibrary system presets. A display name alone is not a preset ID.
+_GENERIC = {
+    "PLA": "OFDSrzZ8",
+    "PETG": "OFYPdQJh",
+    "ABS": "OFY9muEs",
+    "ASA": "OFLPAxz3",
+    "PC": "OFLakOUI",
+    "PA": "OFg8ndtj",
+    "PLA-CF": "OFWbdGsC",
+    "PA-CF": "OFQLcbps",
+    "PETG-CF": "OFoYSJKi",
+    "PCTG": "OFu1evlr",
+    "PLA SILK": "OFesA6rF",
+    "PLA MATTE": "OFmY0l6t",
+    "PLA HIGH SPEED": "OFmpMwxS",
+    "PETG HF": "OF7lOgYF",
+}
+
+
+def _tray(index, material="", color=""):
+    preset = _GENERIC.get(material, "") if color else ""
+    tray = {
+        "id": str(index),
+        "tag_uid": "0000000000000000",
+        "tray_type": material.split(" ", 1)[0] if preset else "",
+        "tray_info_idx": preset,
+        "tray_color": color[1:].upper() + "FF" if color else "00000000",
+    }
+    if color:
+        tray.update(cols=[tray["tray_color"]], ctype=1)
+    if not preset:
+        tray["tray_slot_placeholder"] = "1"
+    return tray
+
+
+def _ams(device, view):
+    units = []
+    modules = loaded = 0
+    for box in view.get("boxes", []):
+        if device.protocol == "native" and not box["connected"]:
+            continue
+        module = box["id"]
+        trays = [_tray(i) for i in range(4)]
+        for slot in box["slots"]:
+            if device.protocol == "native" and slot["state"] not in (1, 2):
+                continue
+            kind = slot["type"].upper()
+            material = slot["name"].upper().removeprefix("GENERIC ") or kind
+            if material == "PLA-SILK":
+                material = "PLA SILK"
+            if kind not in (material, material.split(" ", 1)[0]):
+                material = ""
+            index = slot["id"]
+            trays[index] = _tray(index, material, slot["color"])
+            loaded |= 1 << (module * 4 + index)
+        modules |= 1 << module
+        units.append(
+            {
+                "id": str(module),
+                "info": "0002",
+                "display_name": f"CFS {module + 1}",
+                "tray": trays,
+            }
+        )
+    return {
+        "ams": units,
+        "ams_exist_bits": f"{modules:X}",
+        "tray_exist_bits": f"{loaded:X}",
+        "calibrate_remain_flag": False,
+    }
+
+
 def _probe(device):
     view = Printer().sample(device)
     if view.get("state") in (None, "unknown"):
@@ -111,6 +183,7 @@ def _storage_ready(device):
 def _status(device, view, storage):
     payload = {
         "command": "push_status",
+        "ams": _ams(device, view),
         "msg": 0,
         "sequence_id": "0",
         "support_mqtt_alive": True,
@@ -165,6 +238,9 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
 
         def get_name(self):
             return "Creality Control LAN"
+
+        def get_filament_sync_mode(self):
+            return _api.FilamentSyncMode.Subscription
 
         def get_agent_info(self):
             from . import VERSION

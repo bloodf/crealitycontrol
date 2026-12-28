@@ -64,6 +64,8 @@ O plugin confere o trabalho novamente antes de enviar o comando, mas a impressã
 
 O painel funciona de forma independente. Se o OrcaSlicer oferecer a API de agentes de impressora, um perfil com `printer_agent = crealitycontrol` permite acompanhar uma máquina salva na aba **Dispositivo**. Selecione a impressora também nessa aba.
 
+O agente informa os slots do CFS pela rede local ou pela extensão do Moonraker na Creality Hi para a [sincronização manual de filamentos](docs/device.md#filament-sync). Confira cada posição, cor e perfil no OrcaSlicer antes de fatiar. O fatiador pode atribuir um perfil padrão a um slot vazio ou desconhecido.
+
 Somente no **Moonraker**, ative **Permitir envio de G-code** para a impressora desejada em **Configurações**. Reinicie o OrcaSlicer e autorize a leitura dos arquivos temporários de fatiamento. **Enviar** grava a mesa escolhida com um nome novo em `gcodes`, sem iniciar nem enfileirar a impressão. Essa permissão independe dos comandos de pausa, retomada e cancelamento. Se o envio expirar ou for cancelado, confira a lista de arquivos antes de repetir. O envio pela conexão Creality LAN e o comando **Imprimir** continuam indisponíveis. Consulte a [comparação com outros plugins](docs/device.md) e os [limites por firmware](docs/compatibility.md).
 
 ## Armazenamento local

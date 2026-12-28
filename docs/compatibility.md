@@ -17,6 +17,14 @@ The file list returns up to 200 unique `.gcode` entries within the transport res
 
 Moonraker transfer accepts up to 256 MiB per file and sends a SHA-256 checksum of the transmitted bytes. The server must acknowledge the exact filename, root and byte count and report both print flags as false. An interrupted or ambiguous request is never retried automatically. The client does not delete remote files. Moonraker can replace an existing writable file at the same path, so the transfer uses a generated filename.
 
+## Filament slots
+
+On native LAN, the agent recognizes connected type-0 modules with IDs 1–4 and reports them to OrcaSlicer as 0–3. Material IDs 0–3 retain their positions. The external spool (type 1, ID 0) is separate. A lone legacy type-0 ID 0 can appear on the dashboard only. A disabled or disconnected unit and duplicate addresses are excluded. See the [K2 Pro address and color report](https://github.com/jordyke20/orca-creality-cfs-control/blob/4c126ceab5277d2f316dbca22632954756f38c76/docs/PROTOCOL_9999.md#L21-L44) and the [sample](https://github.com/jordyke20/orca-creality-cfs-control/blob/4c126ceab5277d2f316dbca22632954756f38c76/tests/fixtures/k2pro_box_sample.json).
+
+A [slot state](https://github.com/heydemoura/creality-orca-integration/blob/d52bb6ce25e1e14b2e7c50c9cfbaf1ae5443317f/plugin/creality_cfs.py#L77-L85) of 0 clears old RFID details. States 1 and 2 indicate a loaded slot. A missing state cannot establish occupancy. Native colors accept RGB, RGBA and the seven-digit `0RRGGBB` form with or without `#`. Black is a valid color. A [generic profile suggestion](device.md#filament-sync) requires a valid color, a supported type and a compatible name when supplied.
+
+The [Creality Hi extension](moonraker-cfs.md) uses connected `T1`–`T4` groups and four aligned positions. Only the documented PLA and PETG codes are recognized. The agent never writes to the Moonraker database.
+
 ## Upstream and community sources
 
 - CrealityPrint's device manager documents the native integration by example. Its LAN messages expose model identity, print timing, layer counts and two G-code list formats. The device manager also synthesizes another legacy list internally. Creality Control uses the structured and original legacy reply formats. [CrealityPrint device manager at 1db0d64](https://github.com/CrealityOfficial/CrealityPrint/blob/1db0d6476cf7d2d79323806cea806fb04f306c6b/resources/web/deviceMgr/assets/BIxG4SDh.js)
