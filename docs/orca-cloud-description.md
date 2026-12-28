@@ -17,13 +17,17 @@ Select **Add printer**. Enter a name and the private IPv4 address. **Creality LA
 
 ## Follow the job
 
-Check the job, layers and temperature history. Use **Read details** for firmware information and **Load files** to search stored G-code. Set a compatible camera port and choose **Capture snapshot** or **Refresh snapshots while visible**.
+Check the job, layers, estimated finish and temperature history. Choose **Load history** to search up to 50 recent jobs. Use **Read details** for firmware information and **Load files** to search stored G-code. Set a compatible camera port and choose **Capture snapshot** or **Refresh snapshots while visible**.
 
 ![Current print and progress](https://raw.githubusercontent.com/bloodf/crealitycontrol/main/assets/orca-cloud/crealitycontrol-feature-02-status-en.png)
 
+On compatible Creality LAN firmware, select **Start live video** for direct local WebRTC. Use **Zoom 2×** to inspect video or a snapshot. Camera support depends on firmware, network permissions and the OrcaSlicer webview.
+
 ## Check the filament
 
-Creality LAN can report CFS materials, colors and remaining amounts. The optional Klipper box extension on Creality Hi can report PLA and PETG over Moonraker. Choose **Read project filaments** to compare with OrcaSlicer without changing presets.
+Use **Check sync setup** to check the active preset. Review each suggested profile and any material conflicts before syncing. The external spool is shown separately.
+
+Creality LAN can report CFS materials, colors and remaining amounts. The optional Klipper box extension on Creality Hi can report PLA and PETG over Moonraker. Choose **Read project filaments** to see all CFS positions with the same material and RGB color without changing presets.
 
 ![Reported filament slots](https://raw.githubusercontent.com/bloodf/crealitycontrol/main/assets/orca-cloud/crealitycontrol-feature-03-cfs-en.png)
 

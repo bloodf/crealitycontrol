@@ -49,10 +49,18 @@ Em **Configurações**, edite ou remova a impressora e escolha o idioma da pági
 Há relatos públicos do protocolo local na K1 e na K1 Max. K1C, K1 SE, Ender-3 V3, Hi e K2 dependem dos mesmos campos de WebSocket. A compatibilidade física ainda não foi confirmada. Alguns firmwares usam um protocolo diferente. O CFS pode aparecer pelo protocolo nativo ou pelo Moonraker com a extensão `box` do Klipper. Nesse segundo caso, a leitura reconhece somente os códigos de PLA e PETG da [captura pública da Creality Hi](docs/moonraker-cfs.md). A ilustração da K1 Max não indica suporte ao CFS.
 
 - Consulte o tempo decorrido, as camadas, o diagnóstico e até 30 minutos de temperaturas. **Ler detalhes** consulta a identificação e o firmware.
+- **Término previsto** mostra o horário local durante a impressão quando a impressora informa o tempo restante. A data aparece se o trabalho terminar em outro dia.
+- Use **Carregar histórico** para pesquisar os últimos 50 trabalhos pelo nome do arquivo. O [histórico](docs/history.md) fica na memória e não permite reiniciar uma impressão.
 - Use **Listar arquivos** para pesquisar até 200 arquivos G-code salvos. No Moonraker, **Detalhes do arquivo** pode mostrar fatiador, tempo estimado, camadas e consumo de filamento.
-- Use **Ler filamentos do projeto** para comparar cores e materiais com os slots informados. Repita após mudar o projeto. A [leitura](docs/project.md) preserva os perfis e a atribuição dos slots.
+- Use **Ler filamentos do projeto** para ver todas as posições do CFS com material e cor RGB idênticos aos do projeto. Repita após mudar o projeto. A [leitura](docs/project.md) preserva os perfis e a atribuição dos slots.
 
 Para usar **Capturar imagem**, configure a porta HTTP de uma câmera no mesmo endereço da impressora. A rota de imagem JPEG é `/?action=snapshot` na conexão nativa e `/webcam/?action=snapshot` no Moonraker. Alguns firmwares da família K1 usam a porta 8080. Ative **Atualizar imagens com o painel visível** para receber uma imagem a cada atualização bem-sucedida. Ocultar o painel ou trocar de trabalho desativa essa opção.
+
+### Câmera ao vivo
+
+Na conexão **Creality LAN** com firmware compatível, selecione **Iniciar vídeo ao vivo**. O WebRTC recebe o vídeo pela rede local e usa a porta 8000 para negociar a conexão com a impressora. A porta JPEG é independente. Ao iniciar, você compartilha dados da conexão local com a impressora. O plugin não pede acesso à câmera nem ao microfone do computador. Use **Ampliar 2×** no vídeo ou nas imagens e pressione Escape para voltar. Ocultar o painel ou trocar de impressora ou de trabalho encerra a transmissão.
+
+Se a imagem não aparecer, feche outros visualizadores e confira o firmware, as permissões de rede e os codecs. Veja a [compatibilidade da câmera](docs/compatibility.md#local-video). A captura JPEG continua disponível nos equipamentos que a oferecem.
 
 ## Comandos e privacidade
 
@@ -66,11 +74,14 @@ O painel funciona de forma independente. Se você só precisa do painel, mantenh
 
 Para usar a aba **Dispositivo** no OrcaSlicer 2.5.4, siga estas etapas.
 
-1. Em **Preferências**, abra **Desenvolvedor** e procure **Recursos Experimentais**. A opção **Usar agentes de impressora em vez de hosts de impressão** muda o envio para todas as impressoras, exceto as da Bambu Lab. Ative-a somente se quiser essa mudança.
-2. Edite uma cópia do perfil da impressora no modo avançado. Em **Informações básicas**, na seção **Avançado**, abra **Agente de Impressora** e escolha **Creality Control LAN**. Salve a cópia.
-3. Selecione a impressora em **Dispositivo**. Confira se o nome é o mesmo no painel do plugin e nessa aba. Para desfazer o teste, volte ao perfil original e restaure a opção anterior em **Preferências**.
+1. Antes de ativar os agentes, selecione uma cópia do perfil e abra **Conexão**. Em **Impressora Física**, preencha **Nome do host, IP ou URL** com o IPv4 privado e a porta salvos no plugin (`IP:porta`). Use a porta salva, em geral `9999` para Creality LAN ou `7125` para Moonraker. Salve a cópia. Pule esta etapa se a impressora já estiver vinculada a este agente.
+2. Em **Preferências**, abra **Desenvolvedor** e procure **Recursos Experimentais**. A opção **Usar agentes de impressora em vez de hosts de impressão** muda o envio para todas as impressoras, exceto as da Bambu Lab. Ative-a somente se quiser essa mudança.
+3. Edite a cópia no modo avançado. Em **Informações básicas**, na seção **Avançado**, abra **Agente de Impressora** e escolha **Creality Control LAN**. Salve a cópia.
+4. Selecione a impressora em **Dispositivo**. O OrcaSlicer pode mostrar o endereço no lugar do nome. Confira o IP e a porta no painel do plugin. Para desfazer o teste, volte ao perfil original e restaure a opção anterior em **Preferências**.
 
 Veja o [guia do agente](docs/device.md#connect-a-saved-printer) para verificar o endereço, a porta e a conexão.
+
+Use **Verificar sincronização** para comparar agente, IP e porta do perfil ativo com a impressora selecionada. A verificação não altera configurações nem executa a sincronização. O painel avisa sobre materiais ausentes ou conflitantes. Confira os perfis genéricos sugeridos antes de aplicá-los. O carretel externo aparece separado do CFS.
 
 O agente informa os slots do CFS pela rede local ou pela extensão do Moonraker na Creality Hi para a [sincronização manual de filamentos](docs/device.md#filament-sync). Ao usar **Sincronizar lista de filamentos do AMS**, confira cada posição, cor e perfil antes de fatiar. O fatiador pode atribuir um perfil padrão a um slot vazio ou desconhecido.
 

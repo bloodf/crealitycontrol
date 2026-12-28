@@ -53,14 +53,32 @@ class MoonrakerCfsTests(unittest.TestCase):
                     "humidity": None,
                     "slots": [
                         {
+                            "id": 0,
+                            "state": 0,
+                            "type": "",
+                            "name": "",
+                            "color": "",
+                            "percent": None,
+                        },
+                        {
                             "id": 1,
+                            "state": 1,
                             "type": "PETG",
                             "name": "",
                             "color": "#000000",
                             "percent": None,
                         },
                         {
+                            "id": 2,
+                            "state": None,
+                            "type": "",
+                            "name": "",
+                            "color": "",
+                            "percent": None,
+                        },
+                        {
                             "id": 3,
+                            "state": 1,
                             "type": "PLA",
                             "name": "",
                             "color": "#1234AB",
@@ -113,9 +131,51 @@ class MoonrakerCfsTests(unittest.TestCase):
                 }
             )
         )
-        self.assertEqual([box["id"] for box in view["boxes"]], [2, 3])
-        slots = [slot for box in view["boxes"] for slot in box["slots"]]
+        self.assertEqual([box["id"] for box in view["boxes"]], [0, 2, 3])
+        self.assertEqual(view["boxes"][0]["slots"], [])
+        t3, t4 = (box["slots"] for box in view["boxes"][1:])
         self.assertEqual(
-            [(slot["id"], slot["type"], slot["color"]) for slot in slots],
-            [(1, "PETG", ""), (1, "PLA", "")],
+            [(slot["id"], slot["state"]) for slot in t3],
+            [(0, None), (1, 1), (2, None), (3, None)],
+        )
+        self.assertEqual(
+            [(slot["id"], slot["state"]) for slot in t4],
+            [(0, 0), (1, 1), (2, 0), (3, 0)],
+        )
+        self.assertEqual((t3[1]["type"], t4[1]["type"]), ("PETG", "PLA"))
+        self.assertTrue(all(slot["color"] == "" for slot in t3 + t4))
+
+    def test_empty_t1_remains_present_alongside_loaded_t2_and_clears_on_disconnect(
+        self,
+    ):
+        box = {
+            "state": "connect",
+            "T1": {
+                "state": "connect",
+                "material_type": ["-1"] * 4,
+                "color_value": ["0DEAD00"] * 4,
+            },
+            "T2": {
+                "state": "connect",
+                "material_type": ["-1", "000001", "-1", "000001"],
+                "color_value": ["-1", "0111122", "-1", "0333344"],
+            },
+        }
+        first, second = moonraker_view(status(box))["boxes"]
+        self.assertEqual((first["id"], second["id"]), (0, 1))
+        self.assertEqual(
+            [(slot["id"], slot["state"], slot["color"]) for slot in first["slots"]],
+            [(0, 0, ""), (1, 0, ""), (2, 0, ""), (3, 0, "")],
+        )
+        self.assertEqual(
+            [(slot["id"], slot["type"], slot["color"]) for slot in second["slots"]],
+            [(0, "", ""), (1, "PLA", "#111122"), (2, "", ""), (3, "PLA", "#333344")],
+        )
+        box["T1"]["state"] = "disconnect"
+        self.assertEqual(moonraker_view(status(box))["boxes"], [second])
+        box["T2"]["material_type"] = ["-1"] * 4
+        (empty,) = moonraker_view(status(box))["boxes"]
+        self.assertEqual(empty["id"], 1)
+        self.assertTrue(
+            all(slot["state"] == 0 and not slot["color"] for slot in empty["slots"])
         )

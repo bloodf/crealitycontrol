@@ -61,6 +61,7 @@ class PageBridge:
         self.post = post
         self.control = control
         self.busy = Lock()
+        self.read_locks = {"history": Lock(), "live": Lock()}
 
     def close(self):
         self.control.closed.set()
@@ -86,27 +87,39 @@ class PageBridge:
         if kind in ("select", "remove", "save", "controls", "send_settings", "dismiss"):
             self.control.revoked.set()
             self.control.confirmation = None
-        if not self.busy.acquire(blocking=False):
+        operation_lock = self.read_locks.get(kind, self.busy)
+        if not operation_lock.acquire(blocking=False):
             reply(error="busy")
             return
 
-        if kind == "project":
+        if kind in ("project", "sync_status"):
             try:
-                self.control._selected(args)
-                result = project.read(getattr(orca, "host", None))
+                device = self.control._selected(args)
+                if kind == "sync_status":
+                    result = agent.sync_status(device, self.control.store.devices)
+                else:
+                    result = project.read(getattr(orca, "host", None))
             except Fault as exc:
                 reply(error=str(exc))
             else:
                 reply(result=result)
             finally:
-                self.busy.release()
+                operation_lock.release()
             return
         if kind == "prepare":
             self.control.revoked.clear()
 
         def run():
             try:
-                result = self.control.handle(kind, args)
+                result = (
+                    self.control.read_extra(read_device, kind, args)
+                    if read_device is not None
+                    else self.control.handle(kind, args)
+                )
+                if kind == "status":
+                    for box in result.get("boxes", []):
+                        for slot in box["slots"]:
+                            slot["profile"] = agent.material_profile(slot)
             except Fault as exc:
                 values = {"error": str(exc)}
             except PermissionError:
@@ -116,10 +129,15 @@ class PageBridge:
             else:
                 values = {"result": result}
             finally:
-                self.busy.release()
+                operation_lock.release()
             reply(**values)
 
         try:
+            read_device = (
+                self.control._selected(args) if kind in self.read_locks else None
+            )
+            if read_device is not None and args.get("retry") is True:
+                read_device.ask_access()
             if kind == "save" or (
                 kind in ("status", "camera", "prepare", "files", "metadata", "info")
                 and args.get("retry") is True
@@ -132,7 +150,7 @@ class PageBridge:
                 device.ask_access()
             Thread(target=run, name="crealitycontrol-request", daemon=True).start()
         except (Fault, PermissionError, OSError, RuntimeError) as exc:
-            self.busy.release()
+            operation_lock.release()
             reply(error=str(exc) if isinstance(exc, Fault) else "permission")
 
 

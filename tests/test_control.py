@@ -3,6 +3,7 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from queue import Queue
 from unittest.mock import Mock, patch
 
 from crealitycontrol import PageBridge
@@ -155,6 +156,43 @@ class Tests(unittest.TestCase):
             read.assert_called_once()
         self.assertEqual(messages[0]["result"], {"slots": []})
         self.assertEqual(messages[1]["error"], "select_printer")
+        self.assertFalse(bridge.busy.locked())
+
+    def test_sync_on_host_thread_and_profile_readout_redacts_echoes(self):
+        args = self.moonraker()
+        messages = Queue()
+        bridge = PageBridge(messages.put, self.control)
+        with (
+            patch("crealitycontrol.Thread", side_effect=AssertionError),
+            patch(
+                "crealitycontrol.agent.sync_status", return_value="syncMatch"
+            ) as read,
+        ):
+            bridge.receive({"type": "sync_status", "id": 1, "args": args})
+            bridge.receive({"type": "sync_status", "id": 2, "args": {"device": "bad"}})
+            read.assert_called_once_with(
+                self.store.devices[self.id], self.store.devices
+            )
+        self.assertEqual(messages.get(timeout=1)["result"], "syncMatch")
+        self.assertEqual(messages.get(timeout=1)["error"], "select_printer")
+        slot = {"id": 1, "state": 1, "type": "PETG", "color": "#010203"}
+        echo = "SECRET-192.168.2.100"
+        self.printer.sample = Mock(
+            return_value={
+                "boxes": [{"slots": [slot, dict(slot, id=2, name=echo)]}],
+                "external": dict(slot, name=echo),
+            }
+        )
+        bridge.receive({"type": "status", "id": 3, "args": args})
+        result = messages.get(timeout=2)["result"]
+        self.assertNotIn("SECRET", str(result))
+        self.assertNotIn("192.168.2.100", str(result))
+        first, second = result["boxes"][0]["slots"]
+        self.assertEqual(first["profile"]["name"], "Generic PETG @System")
+        self.assertEqual(first["profile"]["material"], "PETG")
+        self.assertEqual(second["profile"]["status"], "unknown")
+        self.assertNotIn("profile", result["external"])
+        self.assertNotIn("profile", slot)
         self.assertFalse(bridge.busy.locked())
 
     def test_address_validation(self):

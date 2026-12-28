@@ -17,6 +17,16 @@ LIMIT = 256 * 1024
 CAMERA_LIMIT = 768 * 1024
 TIMEOUT = 4
 FILE_LIMIT = 200
+HISTORY_LIMIT = 50
+MOONRAKER_HISTORY = {
+    "in_progress": "printing",
+    "completed": "complete",
+    "cancelled": "cancelled",
+    "error": "historyFailed",
+    "klippy_shutdown": "historyInterrupted",
+    "klippy_disconnect": "historyInterrupted",
+    "interrupted": "historyInterrupted",
+}
 UPLOAD_LIMIT = 256 * 1024 * 1024
 UPLOAD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,87}\.gcode")
 UPLOAD_TIMEOUT = 120
@@ -160,17 +170,41 @@ def _cfs_color(value):
     return ""
 
 
+def _native_cfs_slot(slot_id, slot, state):
+    if state == 0:
+        slot = {}  # An empty slot can retain the previous spool's RFID data.
+    # Truncation or stripping controls could turn a variant into a different preset.
+    kind, name = slot.get("type", ""), slot.get("name", "")
+    if not (
+        isinstance(kind, str)
+        and len(kind) <= 32
+        and kind.isprintable()
+        and isinstance(name, str)
+        and len(name) <= 80
+        and name.isprintable()
+    ):
+        kind = name = ""
+    return {
+        "id": slot_id,
+        "state": state,
+        "type": kind.strip(),
+        "name": name.strip(),
+        "color": _cfs_color(slot.get("color")),
+        "percent": number(slot.get("percent"), 0, 100),
+    }
+
+
 def cfs_boxes(raw):
     data = obj(raw)
     if integer(data.get("enable", 1), 0, 1) != 1:
         return []
     boxes = []
-    units = _cfs_records(data.get("materialBoxs"), 4, 16)
-    for box_id, box in units.items():
+    reports = data.get("materialBoxs")
+    for box_id, box in _cfs_records(reports, 4, 16).items():
         if type(box.get("type")) is not int or box["type"] != 0:
             continue
         # Native CFS units use 1..4. Keep lone, legacy type-0/id-0 reports page-only.
-        if box_id == 0 and len(units) != 1:
+        if box_id == 0 and len(reports) != 1:
             continue
         connected = integer(box.get("state"), 0, 1)
         if "state" in box and connected != 1:
@@ -180,29 +214,7 @@ def cfs_boxes(raw):
             state = integer(slot.get("state"), 0, 2)
             if "state" in slot and state is None:
                 continue
-            if state == 0:
-                slot = {}  # An empty slot can retain the previous spool's RFID data.
-            # Truncation or stripping controls could turn a variant into a different preset.
-            kind, name = slot.get("type", ""), slot.get("name", "")
-            if not (
-                isinstance(kind, str)
-                and len(kind) <= 32
-                and kind.isprintable()
-                and isinstance(name, str)
-                and len(name) <= 80
-                and name.isprintable()
-            ):
-                kind = name = ""
-            slots.append(
-                {
-                    "id": slot_id,
-                    "state": state,
-                    "type": kind.strip(),
-                    "name": name.strip(),
-                    "color": _cfs_color(slot.get("color")),
-                    "percent": number(slot.get("percent"), 0, 100),
-                }
-            )
+            slots.append(_native_cfs_slot(slot_id, slot, state))
         boxes.append(
             {
                 "id": max(0, box_id - 1),
@@ -215,6 +227,33 @@ def cfs_boxes(raw):
     return boxes
 
 
+def native_external(raw):
+    data = obj(raw)
+    if integer(data.get("enable", 1), 0, 1) is None:
+        return None
+    box = _cfs_records(data.get("materialBoxs"), 4, 16).get(0)
+    if box is None or type(box.get("type")) is not int or box["type"] != 1:
+        return None
+    # External holders can report box state 0 with a configured slot. Only the
+    # slot reports material state, independently of the CFS connection flags.
+    if "state" in box and integer(box["state"], 0, 1) is None:
+        return None
+    materials = box.get("materials")
+    if not isinstance(materials, list) or len(materials) != 1:
+        return None
+    slot = _cfs_records(materials, 0, 1).get(0)
+    if slot is None:
+        return None
+    state = integer(slot.get("state"), 0, 2)
+    if "state" in slot and state is None:
+        return None
+    result = _native_cfs_slot(0, slot, state)
+    if state is None or (state != 0 and not result["type"]):
+        # The factory placeholder reports state 1 and 100% with no material.
+        return _native_cfs_slot(0, {}, None)
+    return result
+
+
 def moonraker_cfs_boxes(raw):
     box = obj(raw)
     if box.get("state") != "connect":
@@ -222,43 +261,42 @@ def moonraker_cfs_boxes(raw):
     boxes = []
     for box_id in range(4):
         tray = obj(box.get(f"T{box_id + 1}"))
-        materials = tray.get("material_type")
-        if (
-            tray.get("state") != "connect"
-            or not isinstance(materials, list)
-            or len(materials) != 4
-        ):
+        if tray.get("state") != "connect":
             continue
+        materials = tray.get("material_type")
         colors = tray.get("color_value")
-        has_colors = isinstance(colors, list) and len(colors) == len(materials)
+        has_colors = isinstance(colors, list) and len(colors) == 4
         slots = []
-        for slot_id, material_id in enumerate(materials):
-            material = (
-                HI_CFS_MATERIALS.get(material_id)
-                if isinstance(material_id, str)
-                else None
-            )
-            if material is None:
-                continue
-            color = colors[slot_id] if has_colors else None
-            rgb = (
-                "#" + color[1:].upper()
-                if isinstance(color, str) and re.fullmatch(r"0[0-9a-fA-F]{6}", color)
-                else ""
-            )
-            slots.append(
-                {
-                    "id": slot_id,
-                    "type": material,
-                    "name": "",
-                    "color": rgb,
-                    "percent": None,
-                }
-            )
-        if slots:
-            boxes.append(
-                {"id": box_id, "temperature": None, "humidity": None, "slots": slots}
-            )
+        if isinstance(materials, list) and len(materials) == 4:
+            for slot_id, material_id in enumerate(materials):
+                material = (
+                    HI_CFS_MATERIALS.get(material_id)
+                    if isinstance(material_id, str)
+                    else None
+                )
+                state = (
+                    0 if material_id == "-1" else 1 if material is not None else None
+                )
+                color = colors[slot_id] if has_colors and material is not None else None
+                rgb = (
+                    "#" + color[1:].upper()
+                    if isinstance(color, str)
+                    and re.fullmatch(r"0[0-9a-fA-F]{6}", color)
+                    else ""
+                )
+                slots.append(
+                    {
+                        "id": slot_id,
+                        "state": state,
+                        "type": material or "",
+                        "name": "",
+                        "color": rgb,
+                        "percent": None,
+                    }
+                )
+        boxes.append(
+            {"id": box_id, "temperature": None, "humidity": None, "slots": slots}
+        )
     return boxes
 
 
@@ -294,6 +332,7 @@ def native_view(raw):
         "boxes": cfs_boxes(raw.get("boxsInfo"))
         if integer(raw.get("cfsConnect", 1), 0, 1) == 1
         else [],
+        "external": native_external(raw.get("boxsInfo")),
         "error_code": str(int(err)) if err is not None else "",
         "timing": timing(
             raw.get("printJobTime"),
@@ -445,6 +484,50 @@ def file_list(records):
         seen.add(path)
         files.append(entry)
     return {"files": files, "truncated": False}
+
+
+def history_list(raw, device):
+    native = device.protocol == "native"
+    records = obj(raw).get("historyList" if native else "jobs")
+    if not isinstance(records, list):
+        raise Fault("incompatible")
+    jobs = []
+    for item in records:
+        row = obj(item)
+        source = row.get("filename")
+        name = file_name(source)
+        if not name:
+            continue
+        if device.public_data(source) != source:
+            name = "[redacted]"
+        if native:
+            finish = integer(row.get("printfinish"), 0, 1)
+            state = {1: "complete", 0: "historyFailed"}.get(finish, "unknown")
+        else:
+            status = row.get("status")
+            state = (
+                MOONRAKER_HISTORY.get(status, "unknown")
+                if isinstance(status, str)
+                else "unknown"
+            )
+        jobs.append(
+            {
+                "name": name,
+                "state": state,
+                "started_at": number(
+                    row.get("starttime" if native else "start_time"), 1, 253402300799
+                ),
+                "duration_seconds": number(
+                    row.get("usagetime" if native else "print_duration"), 0, 1e10
+                ),
+            }
+        )
+    if records and not jobs:
+        raise Fault("incompatible")
+    if native:
+        # Firmware can return the oldest entries first. Keep equal timestamps stable.
+        jobs.sort(key=lambda job: job["started_at"] or 0, reverse=True)
+    return {"jobs": jobs[:HISTORY_LIMIT], "truncated": len(jobs) > HISTORY_LIMIT}
 
 
 def json_value(data):
@@ -776,6 +859,32 @@ class Printer:
             for item in raw
             if isinstance(item, dict) and (path := gcode_path(item.get("path")))
         )
+
+    def history(self, device):
+        if device.protocol == "native":
+            try:
+                with NativeSocket(device.host, device.port) as client:
+                    client.send({"ModeCode": "heart_beat", "msg": time.time()})
+                    client.send({"method": "get", "params": {"reqHistory": 1}})
+                    while True:
+                        message = client.read_message()
+                        if message == b"ok":
+                            continue
+                        raw = json_value(message)
+                        if "historyList" in raw:
+                            return history_list(raw, device)
+            except PermissionError as exc:
+                raise Fault("permission") from exc
+            except TimeoutError as exc:
+                raise Fault("unavailable") from exc
+            except (OSError, EOFError, HTTPException) as exc:
+                raise Fault("offline") from exc
+        if device.protocol != "moonraker":
+            raise Fault("unsupported")
+        path = "/server/history/list?" + urlencode(
+            {"limit": HISTORY_LIMIT + 1, "order": "desc"}
+        )
+        return history_list(self._read_result(device, path), device)
 
     def file_metadata(self, device, path):
         if device.protocol == "native":

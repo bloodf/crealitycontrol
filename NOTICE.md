@@ -8,4 +8,8 @@ Protocol references include [Creality Print](https://github.com/CrealityOfficial
 
 The [workflow comparison](docs/device.md) credits the OrcaSlicer host, U1 Control, Kobra Control and community plugin authors. [Protocol sources](docs/compatibility.md) document the evidence used for device behavior.
 
+The [local camera](docs/compatibility.md#local-video) was inspired by Creality Connect by WeLizard and Creality WebRTC Camera by jordyke20. The [print history notes](docs/history.md) credit the protocol references for job records. Ruivalim’s Creality CFS Sync and MzTechnology97’s K2-OpenHost informed the setup guidance.
+
+The [project filament comparison](docs/project.md) was inspired by [Creality CFS Bridge](https://github.com/jscottdouglas/creality-cfs-bridge) by jscottdouglas.
+
 The printer illustration, editable scene, icon and gallery layouts are original artwork by Heitor Ramon Ribeiro (bloodf), 2026. The dashboard uses simulated data. Creality K1 Max and other product names and marks belong to their respective owners and identify compatible or depicted equipment. This project is independent of the manufacturers.

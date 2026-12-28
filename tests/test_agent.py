@@ -261,6 +261,120 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(data["tray_exist_bits"], "F")
         self.assertTrue(all(t["tray_info_idx"] == "" for t in data["ams"][0]["tray"]))
 
+    def test_cfs_profile_resolves_only_recognized_labels(self):
+        cases = [
+            ("PETG", "Creality PETG", "PETG", "OFYPdQJh", "matched"),
+            ("PETG", "Generic PETG", "PETG", "OFYPdQJh", "matched"),
+            ("PETG", "Creality PETG-CF", "PETG-CF", "OFoYSJKi", "matched"),
+            ("PETG-CF", "", "PETG-CF", "OFoYSJKi", "matched"),
+            ("PETG", "PETG-HF", "PETG", "OF7lOgYF", "matched"),
+            ("PLA-SILK", "", "PLA", "OFesA6rF", "matched"),
+            ("PLA", "Generic PLA Matte", "PLA", "OFmY0l6t", "matched"),
+            ("PLA", "Creality PETG", "", "", "conflict"),
+            ("PLA Silk", "Generic PLA Matte", "", "", "conflict"),
+            ("PETG-CF", "Creality PETG", "", "", "conflict"),
+            ("PLA", "Creality Hyper PLA", "", "", "unknown"),
+            ("PETG", "Acme PETG", "", "", "unknown"),
+            ("PPS", "Generic PPS", "", "", "unknown"),
+            ("", "Creality PETG", "", "", "unknown"),
+        ]
+        for kind, name, expected_type, expected_id, status in cases:
+            with self.subTest(kind=kind, name=name):
+                profile = self.module.material_profile(
+                    {"state": 1, "type": kind, "name": name, "color": "#000000"}
+                )
+                self.assertEqual(
+                    (profile["type"], profile["id"], profile["status"]),
+                    (expected_type, expected_id, status),
+                )
+
+        slot = {"state": 1, "type": "PETG", "name": "Creality PETG", "color": "#000000"}
+        self.assertEqual(
+            self.module.material_profile(dict(slot, name="Creality PETG-HF"))["material"],
+            "PETG HF",
+        )
+        self.assertEqual(
+            self.module.material_profile(slot)["name"], "Generic PETG @System"
+        )
+        for fields, status in [
+            ({"state": 0}, "empty"),
+            ({"state": None}, "unreported"),
+            ({"color": ""}, "missing_color"),
+            ({"color": "#invalid"}, "missing_color"),
+            ({"labels_valid": False, "name": ""}, "unknown"),
+        ]:
+            with self.subTest(fields=fields):
+                profile = self.module.material_profile(dict(slot, **fields))
+                self.assertEqual((profile["status"], profile["id"]), (status, ""))
+
+    def test_native_cfs_updates_branded_black_and_clears_a_removed_spool(self):
+        from _crealitycontrol_isolated.protocol import native_view
+
+        black_petg = {
+            "id": 3,
+            "state": 1,
+            "type": "PETG",
+            "name": "Creality PETG",
+            "color": "0000000",
+        }
+        t2 = {"id": 2, "type": 0, "state": 1, "materials": [black_petg]}
+        t4 = dict(t2, id=4, materials=[dict(black_petg, id=0, name="Creality PETG-CF")])
+        raw = {"state": 0, "boxsInfo": {"materialBoxs": [t4, t2]}}
+        data = self.cfs_status(native_view(raw))
+        self.assertEqual(
+            (data["ams_exist_bits"], data["tray_exist_bits"]), ("A", "1080")
+        )
+        second, fourth = data["ams"]
+        self.assertEqual((second["id"], fourth["id"]), ("1", "3"))
+        tray = second["tray"][3]
+        self.assertEqual(
+            (tray["tray_type"], tray["tray_info_idx"], tray["tray_color"]),
+            ("PETG", "OFYPdQJh", "000000FF"),
+        )
+        tray = fourth["tray"][0]
+        self.assertEqual(
+            (tray["tray_type"], tray["tray_info_idx"]), ("PETG-CF", "OFoYSJKi")
+        )
+
+        black_petg["state"] = 0
+        data = self.cfs_status(native_view(raw))
+        self.assertEqual(
+            (data["ams_exist_bits"], data["tray_exist_bits"]), ("A", "1000")
+        )
+        tray = data["ams"][0]["tray"][3]
+        self.assertEqual(
+            (tray["tray_info_idx"], tray["tray_color"], tray["tray_slot_placeholder"]),
+            ("", "00000000", "1"),
+        )
+
+        black_petg.update(state=2, name="Creality PLA")
+        data = self.cfs_status(native_view(raw))
+        self.assertEqual(data["tray_exist_bits"], "1080")
+        tray = data["ams"][0]["tray"][3]
+        self.assertEqual((tray["tray_info_idx"], tray["tray_color"]), ("", "000000FF"))
+
+    def test_moonraker_cfs_keeps_connected_empty_t2_and_loaded_t4(self):
+        slot = {"id": 0, "type": "PETG", "name": "", "color": "#000000"}
+        t2 = {"id": 1, "slots": [dict(slot, state=0)]}
+        t4 = {
+            "id": 3,
+            "slots": [dict(slot, state=None), dict(slot, state=1, id=1)],
+        }
+        data = self.cfs_status(dict(self.view, boxes=[t2, t4]), FIRST)
+        self.assertEqual(
+            (data["ams_exist_bits"], data["tray_exist_bits"]), ("A", "2000")
+        )
+        second, fourth = data["ams"]
+        self.assertEqual((second["id"], fourth["id"]), ("1", "3"))
+        self.assertEqual(second["tray"][0]["tray_color"], "00000000")
+        self.assertEqual(fourth["tray"][0]["tray_info_idx"], "")
+        self.assertEqual(fourth["tray"][1]["tray_info_idx"], "OFYPdQJh")
+
+        t4["slots"][1]["state"] = None
+        data = self.cfs_status(dict(self.view, boxes=[t2, t4]), FIRST)
+        self.assertEqual((data["ams_exist_bits"], data["tray_exist_bits"]), ("A", "0"))
+        self.assertEqual(data["ams"][1]["tray"][1]["tray_info_idx"], "")
+
     def test_hi_connected_t2_retains_position_without_a_t1(self):
         from _crealitycontrol_isolated.protocol import moonraker_view
 
@@ -315,6 +429,44 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.agent.unbind(FIRST), -7020)
         update.assert_not_called()
         self.assertEqual(self.agent._devices(), devices)
+
+    def test_sync_status_checks_preset_without_requiring_transfers(self):
+        from dataclasses import replace
+
+        devices = self.agent._devices()
+        selected = devices[FIRST]
+        check = self.module.sync_status
+        self.assertEqual(check(selected, devices), "syncUnavailable")
+        fields = {}
+        self.orca.host.preset_bundle = lambda: types.SimpleNamespace(
+            current_printer_preset=lambda: types.SimpleNamespace(
+                config_value=fields.get
+            )
+        )
+        self.assertEqual(check(selected, devices), "syncNone")
+        fields.update(printer_agent="another")
+        self.assertEqual(check(selected, devices), "syncOther")
+        fields.update(printer_agent=self.module.AGENT_ID)
+        self.assertEqual(check(selected, devices), "syncAddress")
+        fields.update(print_host="http://10.8.0.1:7125")
+        self.assertEqual(check(selected, devices), "syncMatch")
+        self.assertEqual(check(devices[SECOND], devices), "syncMismatch")
+        fields.update(printhost_port="9999")
+        self.assertEqual(check(selected, devices), "syncAddress")
+        fields.update(print_host="10.8.0.2")
+        self.assertEqual(check(devices[SECOND], devices), "syncMatch")
+        fields.update(print_host="10.8.0.1", printhost_port="")
+        selected = devices[FIRST] = replace(selected, send_enabled=False)
+        self.module.SEND_REGISTERED = False
+        self.assertEqual(check(selected, devices), "syncMatch")
+        devices[SECOND] = replace(devices[SECOND], host=selected.host)
+        self.assertEqual(check(selected, devices), "syncAddress")
+        fields.update(printhost_port="7125")
+        self.assertEqual(check(selected, devices), "syncMatch")
+        devices[SECOND] = replace(devices[SECOND], port=selected.port)
+        self.assertEqual(check(selected, devices), "syncAddress")
+        with patch.object(self.orca.printer_agent, "FilamentSyncMode", None):
+            self.assertEqual(check(selected, devices), "syncUnavailable")
 
     def test_preset_binding_and_unsupported_commands(self):
         fields = {

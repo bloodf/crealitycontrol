@@ -50,9 +50,17 @@ Choose a saved printer in **Overview**. The visible dashboard refreshes every fi
 K1 and K1 Max have public reports for the stock WebSocket path. Firmware variants, including K1C/K1 SE, Ender-3 V3, Hi and K2, need to expose the same plaintext WebSocket fields for this plugin to work. Their compatibility is unverified. Some newer Creality firmware requires a different secure protocol. Moonraker requires an existing Klipper/Moonraker installation. A Creality Hi with the optional Klipper `box` extension can also report CFS slots. Only the PLA and PETG codes observed in the [published Hi sample](docs/moonraker-cfs.md) are recognized over Moonraker. The K1 Max illustration makes no CFS compatibility claim.
 
 - Check elapsed time, layers, diagnostics and up to 30 minutes of temperature readings where available. **Read details** requests identity and firmware information.
+- **Estimated finish** shows local time while printing when the printer reports time left. The date appears if the job finishes on a different day.
+- Select **Load history** to search up to 50 recent jobs by filename. [History](docs/history.md) stays in memory and cannot restart a job.
 - Choose **Load files** to search up to 200 stored G-code files. On Moonraker, **File details** can show slicer, estimated time, layers and filament length.
-- Use **Read project filaments** to compare configured colors and materials with the reported slots. Repeat after project changes. This [read-only check](docs/project.md) leaves presets and slots untouched.
+- Use **Read project filaments** to see every CFS slot with the same material and exact RGB color. Repeat after project changes. This [read-only check](docs/project.md) leaves presets and slots untouched.
 - Select **Capture snapshot** for one JPEG or **Refresh snapshots while visible** for new images after successful dashboard updates. Hiding the page or changing jobs turns it off.
+
+### Live camera
+
+On compatible **Creality LAN** firmware, select **Start live video** for a receive-only WebRTC session with the saved printer on port 8000. No JPEG port is required for live video. Starting video shares local connection details with the printer. The plugin does not request your camera or microphone. Use **Zoom 2×** on video or snapshots and press Escape to return. Hiding the panel, changing printers or changing jobs stops the feed.
+
+If no frames arrive, close other camera clients and check firmware, network permissions and codec support. See [camera compatibility](docs/compatibility.md#local-video). JPEG snapshots remain a separate option where supported.
 
 ## Printer controls
 
@@ -64,9 +72,12 @@ The plugin page works independently. Keep your current print host if you only ne
 
 For the optional [**Device** tab](docs/device.md#connect-a-saved-printer) in OrcaSlicer 2.5.4, use a copy of your printer preset.
 
-1. In **Preferences**, open **Developer** and find **Experimental Features**. Enable **Use printer agents instead of print hosts** only if you want to change how all non-Bambu printers receive jobs.
-2. Edit the copy in Advanced mode. In **Basic information**, find the **Advanced** section and set **Printer Agent** to **Creality Control LAN**. Save the copy.
-3. Select your printer in **Device**. Check that the name matches the one on the plugin page. To undo the test, restore the original preset and global preference.
+1. Before enabling agents, open **Connection** on the copy. In **Physical Printer**, set **Hostname, IP or URL** to the saved printer’s private IPv4 address and port (`IP:port`). Use the saved port, usually `9999` for Creality LAN or `7125` for Moonraker. Save the copy. Skip this step if the printer is already bound to this agent.
+2. In **Preferences**, open **Developer** and find **Experimental Features**. Enable **Use printer agents instead of print hosts** only if you want to change how all non-Bambu printers receive jobs.
+3. Edit the copy in Advanced mode. In **Basic information**, find the **Advanced** section and set **Printer Agent** to **Creality Control LAN**. Save the copy.
+4. Select your printer in **Device**. OrcaSlicer may show the address as the name. Check the IP and port against the plugin page. To undo the test, restore the original preset and global preference.
+
+Choose **Check sync setup** to compare the active preset's agent, IP and port with this printer. This diagnostic does not change any settings or run a sync. A missing or conflicting material shows a warning. Review suggested Generic profiles before applying them. The external spool is shown separately from the CFS.
 
 The agent reports slots from a connected CFS unit on native LAN or a supported Creality Hi Moonraker setup for [manual filament sync](docs/device.md#filament-sync). When you use **Synchronize filament list from AMS**, verify each position, color and profile in OrcaSlicer before slicing. An empty or unknown slot can receive a default profile from the slicer.
 

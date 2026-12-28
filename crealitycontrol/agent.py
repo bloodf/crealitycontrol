@@ -1,6 +1,7 @@
 """OrcaSlicer Device capability for saved LAN printers."""
 
 import json
+import re
 from pathlib import Path
 from threading import Event, RLock, Thread
 from urllib.parse import urlsplit
@@ -15,23 +16,57 @@ except ModuleNotFoundError as exc:
 _api = getattr(orca, "printer_agent", None)
 
 
-def _preset_endpoint():
+def _preset_binding():
     try:
         preset = orca.host.preset_bundle().current_printer_preset()
-        if preset.config_value("printer_agent") != AGENT_ID:
-            return ""
+        selected = preset.config_value("printer_agent")
+        if selected != AGENT_ID:
+            return ("syncOther" if selected else "syncNone"), ""
         host = preset.config_value("print_host")
         if not host:
-            return ""
+            return "syncAddress", ""
         if "://" not in host:
             host = "http://" + host
         address = urlsplit(host)
         port = preset.config_value("printhost_port") or address.port
-        if address.scheme == "http" and address.hostname:
-            return f"{address.hostname}:{port}" if port else address.hostname
+        if address.port is not None and str(port) != str(address.port):
+            return "syncAddress", ""
+        if (
+            address.scheme == "http"
+            and address.hostname
+            and address.username is None
+            and address.path in ("", "/")
+            and not address.query
+            and not address.fragment
+        ):
+            return (
+                "syncMatch",
+                f"{address.hostname}:{port}" if port else address.hostname,
+            )
     except (AttributeError, RuntimeError, TypeError, ValueError):
-        pass
-    return ""
+        return "syncUnavailable", ""
+    return "syncAddress", ""
+
+
+def _devices_at(endpoint, devices):
+    return [d for d in devices.values() if endpoint in (d.host, f"{d.host}:{d.port}")]
+
+
+def sync_status(device, devices):
+    """Read the active preset on the host thread, without sending its address."""
+    if (
+        CrealityAgent is None
+        or getattr(getattr(_api, "FilamentSyncMode", None), "Subscription", None)
+        is None
+    ):
+        return "syncUnavailable"
+    state, endpoint = _preset_binding()
+    if not endpoint:
+        return state
+    matches = _devices_at(endpoint, devices)
+    if device not in matches:
+        return "syncMismatch"
+    return state if len(matches) == 1 else "syncAddress"
 
 
 def _percent_fields(payload, view, fields):
@@ -61,31 +96,95 @@ _STATES = {
 }
 
 
-# OrcaFilamentLibrary system presets. A display name alone is not a preset ID.
+# OrcaFilamentLibrary @System presets and their inherited filament IDs.
 _GENERIC = {
-    "PLA": "OFDSrzZ8",
-    "PETG": "OFYPdQJh",
-    "ABS": "OFY9muEs",
-    "ASA": "OFLPAxz3",
-    "PC": "OFLakOUI",
-    "PA": "OFg8ndtj",
-    "PLA-CF": "OFWbdGsC",
-    "PA-CF": "OFQLcbps",
-    "PETG-CF": "OFoYSJKi",
-    "PCTG": "OFu1evlr",
-    "PLA SILK": "OFesA6rF",
-    "PLA MATTE": "OFmY0l6t",
-    "PLA HIGH SPEED": "OFmpMwxS",
-    "PETG HF": "OF7lOgYF",
+    "PLA": ("PLA", "OFDSrzZ8"),
+    "PETG": ("PETG", "OFYPdQJh"),
+    "ABS": ("ABS", "OFY9muEs"),
+    "ASA": ("ASA", "OFLPAxz3"),
+    "PC": ("PC", "OFLakOUI"),
+    "PA": ("PA", "OFg8ndtj"),
+    "PLA-CF": ("PLA-CF", "OFWbdGsC"),
+    "PA-CF": ("PA-CF", "OFQLcbps"),
+    "PETG-CF": ("PETG-CF", "OFoYSJKi"),
+    "PCTG": ("PCTG", "OFu1evlr"),
+    "PLA Silk": ("PLA", "OFesA6rF"),
+    "PLA Matte": ("PLA", "OFmY0l6t"),
+    "PLA High Speed": ("PLA", "OFmpMwxS"),
+    "PETG HF": ("PETG", "OF7lOgYF"),
+}
+_MATERIAL_LABELS = {
+    **{name.upper(): name for name in _GENERIC},
+    "PLA-SILK": "PLA Silk",
+    "PLA-MATTE": "PLA Matte",
+    "PLA-HIGH SPEED": "PLA High Speed",
+    "PETG-HF": "PETG HF",
+}
+_VARIANT_BASE = {
+    "PLA-CF": "PLA",
+    "PA-CF": "PA",
+    "PETG-CF": "PETG",
+    "PLA Silk": "PLA",
+    "PLA Matte": "PLA",
+    "PLA High Speed": "PLA",
+    "PETG HF": "PETG",
 }
 
 
-def _tray(index, material="", color=""):
-    preset = _GENERIC.get(material, "") if color else ""
+def material_profile(slot):
+    """Describe an Orca generic preset supported by this normalized CFS slot."""
+    profile = {"status": "unreported", "name": "", "id": "", "type": ""}
+    state = slot.get(
+        "state", 1
+    )  # Legacy Moonraker slots only included recognized material.
+    if state == 0:
+        return dict(profile, status="empty")
+    if state not in (1, 2):
+        return profile
+
+    raw_type, raw_name = slot.get("type", ""), slot.get("name", "")
+    profile["status"] = "unknown"
+    if not slot.get("labels_valid", True) or any(
+        not isinstance(label, str)
+        or len(label) > limit
+        or (label and not label.isprintable())
+        for label, limit in ((raw_type, 32), (raw_name, 80))
+    ):
+        return profile
+
+    kind = _MATERIAL_LABELS.get(raw_type.strip().upper())
+    if not kind:
+        return profile
+    label = raw_name.strip().upper()
+    vendor, _, material_name = label.partition(" ")
+    if vendor in ("GENERIC", "CREALITY") and material_name:
+        label = material_name
+    material = _MATERIAL_LABELS.get(label) if label else kind
+    if not material:
+        return profile
+    if kind != material and _VARIANT_BASE.get(material) != kind:
+        return dict(profile, status="conflict")
+
+    preset_type, preset_id = _GENERIC[material]
+    name = f"Generic {material} @System"
+    color = slot.get("color", "")
+    if not isinstance(color, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+        return dict(profile, status="missing_color", name=name, type=preset_type)
+    return {
+        "status": "matched",
+        "name": name,
+        "id": preset_id,
+        "type": preset_type,
+        "material": material,
+    }
+
+
+def _tray(index, profile=None, color=""):
+    preset = profile["id"] if profile else ""
     tray = {
         "id": str(index),
         "tag_uid": "0000000000000000",
-        "tray_type": material.split(" ", 1)[0] if preset else "",
+        "tray_type": profile["type"] if preset else "",
         "tray_info_idx": preset,
         "tray_color": color[1:].upper() + "FF" if color else "00000000",
     }
@@ -105,16 +204,11 @@ def _ams(device, view):
         module = box["id"]
         trays = [_tray(i) for i in range(4)]
         for slot in box["slots"]:
-            if device.protocol == "native" and slot["state"] not in (1, 2):
+            state = slot.get("state", 1 if device.protocol != "native" else None)
+            if state not in (1, 2):
                 continue
-            kind = slot["type"].upper()
-            material = slot["name"].upper().removeprefix("GENERIC ") or kind
-            if material == "PLA-SILK":
-                material = "PLA SILK"
-            if kind not in (material, material.split(" ", 1)[0]):
-                material = ""
             index = slot["id"]
-            trays[index] = _tray(index, material, slot["color"])
+            trays[index] = _tray(index, material_profile(slot), slot["color"])
             loaded |= 1 << (module * 4 + index)
         modules |= 1 << module
         units.append(
@@ -275,11 +369,7 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
             if dev_id in devices:
                 return devices[dev_id]
             # The host creates an address-based device for a preset with a print host.
-            matches = [
-                device
-                for device in devices.values()
-                if (dev_id == device.host or dev_id == f"{device.host}:{device.port}")
-            ]
+            matches = _devices_at(dev_id, devices)
             return matches[0] if len(matches) == 1 else None
 
         def _set_callback(self, name, fn):
@@ -335,11 +425,13 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
         def start_discovery(self, start, sending):
             if not start:
                 return True
-            preset_endpoint = _preset_endpoint()
-            for device in self._devices().values():
+            _, preset_endpoint = _preset_binding()
+            devices = self._devices()
+            bound = _devices_at(preset_endpoint, devices)
+            for device in devices.values():
                 address = f"{device.host}:{device.port}"
                 # Let Orca establish the preset's binding and its required access marker.
-                if preset_endpoint in (address, device.host):
+                if bound == [device]:
                     continue
                 payload = json.dumps(
                     {
@@ -365,11 +457,7 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
         def bind_detect(self, dev_ip, sec_link, detect):
             if self._closed:
                 return -1
-            matches = [
-                device
-                for device in self._devices().values()
-                if dev_ip in (device.host, f"{device.host}:{device.port}")
-            ]
+            matches = _devices_at(dev_ip, self._devices())
             if len(matches) != 1:
                 return -1
             device = matches[0]

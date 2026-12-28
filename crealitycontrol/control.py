@@ -11,6 +11,7 @@ import time
 from dataclasses import asdict, dataclass, replace
 from threading import Event
 
+from . import camera
 from .protocol import Fault, Printer, label
 
 LAN = tuple(
@@ -287,6 +288,22 @@ class Control:
                 raise Fault("duplicate_printer")
         self.store.save({**existing, device.id: device}, device.id)
 
+    def read_extra(self, device, kind, args):
+        """Run optional reads without delaying status or printer controls."""
+        if self.closed.is_set():
+            raise Fault("closed")
+        if device is not self._selected(args):
+            raise Fault("target_changed")
+        if kind == "history":
+            result = self.printer.history(device)
+        elif kind == "live":
+            result = camera.exchange(device, args.get("sdp"))
+        else:
+            raise Fault("unsupported")
+        if device is not self._selected(args):
+            raise Fault("target_changed")
+        return result
+
     def handle(self, kind, args):
         if self.closed.is_set():
             raise Fault("closed")
@@ -331,7 +348,7 @@ class Control:
                 raise
             return {
                 key: device.public_data(value)
-                if key in ("job", "boxes", "diagnostics")
+                if key in ("job", "boxes", "external", "diagnostics")
                 else value
                 for key, value in view.items()
                 if key != "job_id" and (key != "actions" or device.enabled)

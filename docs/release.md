@@ -13,12 +13,15 @@ This repository publishes source and artwork. Its CI verifies the build and runs
 
 ## Integration checks
 
-- Test the [Device setup](device.md) on a compatible host. Record the original global routing preference and preset. Verify that **Creality Control LAN** appears under **Plugins** in **Printer Agent**. Restore the original settings after testing. Compare the Page and Device selections, change a saved address, switch devices and disconnect during a refresh. Check that the wrong device never receives status or controls. Confirm that a Pages-only host still opens the dashboard.
-- Read files and project filaments, then change the project and read again. Verify colors and physical slot numbers. Check that no assignments or profiles change. Compare temperature trends with current readings.
+- Test the [Device setup](device.md) on a compatible host. Record the original global routing preference and preset. Test a fresh copy with the saved host and port, then a previously bound printer. Verify that **Creality Control LAN** appears under **Plugins** in **Printer Agent**. Restore the original settings after testing. Compare the Page and Device selections, change a saved address, switch devices and disconnect during a refresh. Check that the wrong device never receives status or controls. Confirm that a Pages-only host still opens the dashboard.
+- Read files and project filaments, then change the project and read again. Verify that duplicate material and RGB pairs list every physical position. Remove a spool and verify the result updates. Check that no assignments or profiles change. Compare temperature trends with current readings.
 - In a disposable project, check [filament sync](device.md#filament-sync) against the printer before applying any changes. Test an empty slot with old RFID data, black PETG, the external spool and a missing first module. Confirm that the host clears disconnected slots. Review any placeholder or default preset before slicing.
 - With a compatible camera, test a manual image and opt into automatic snapshots. Hide the page, disconnect and switch jobs. Confirm that an old frame cannot reappear.
 - Test native CFS and the optional [Creality Hi extension](moonraker-cfs.md) separately. Check a Moonraker machine without the extension.
 - Keep transfer disabled for the first check. With operator permission on an idle test Moonraker server, enable it on one printer, restart and send one plate of a multi-plate project. Compare the uploaded bytes to the selected plate and confirm no print or queue entry. Check cancellation and loss of the response without automatic retries. Verify that a changed API key revokes transfer.
+- Check active preset detection with the intended printer, a second printer and conflicting ports. Compare a black PETG profile, conflicting labels, empty positions and the external spool against the hardware.
+- Test **Load history** on both transports, including unavailable history. Check that switching printers clears the results and no history action can start a job.
+- On a compatible native printer, verify the first WebRTC frame and motion, zoom, Escape, cancellation, visibility changes and the no-frame timeout. Test JPEG separately. Record platform and codec availability.
 
 ## Artwork
 

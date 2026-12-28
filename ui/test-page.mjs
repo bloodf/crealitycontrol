@@ -31,11 +31,47 @@ try {
     const attempts = [];
     const failures = new Map();
     let elapsed = 3680;
+    let state = 'printing';
+    let remaining = 125;
+    let deferLive = false;
+    let deferredLive;
+    let peer;
+    let frame;
+    const rtc = { offers: 0, answers: 0, closed: 0 };
+    // The camera is a synthetic video track. No media permissions or network.
+    window.RTCPeerConnection = class {
+      constructor(options) {
+        rtc.options = options;
+        peer = this;
+        this.iceGatheringState = 'complete';
+      }
+      addTransceiver(kind, options) { rtc.transceiver = { kind, ...options }; }
+      async createOffer() { rtc.offers++; return { type: 'offer', sdp: 'local-video' }; }
+      async setLocalDescription(offer) { this.localDescription = offer; }
+      async setRemoteDescription(answer) {
+        rtc.answers++;
+        rtc.answer = answer;
+        this.track = document.createElement('canvas').captureStream(0).getVideoTracks()[0];
+        this.ontrack({ track: this.track });
+      }
+      close() { rtc.closed++; this.track?.stop(); }
+    };
+    HTMLVideoElement.prototype.play = async () => {};
+    HTMLVideoElement.prototype.requestVideoFrameCallback = callback => { frame = callback; return 1; };
+    HTMLVideoElement.prototype.cancelVideoFrameCallback = () => { frame = undefined; };
     let deferCamera = false;
     let deferredCamera;
+    let deferHistory = false;
+    let deferredHistory;
     window.testBridge = {
       offline(value) { offline = value; },
       restart() { elapsed = 1; },
+      timing(value, seconds) { state = value; remaining = seconds; },
+      deferLive() { deferLive = true; },
+      releaseLive() { deferredLive?.(); deferredLive = undefined; },
+      frame() { frame?.(); },
+      rtc() { return { ...rtc, awaitingFrame: !!frame }; },
+      disconnect() { peer.connectionState = 'failed'; peer.onconnectionstatechange(); },
       fail(type, code) { failures.set(type, code); },
       count(type) { return attempts.filter(attempt => attempt.type === type).length; },
       last(type) { return attempts.findLast(attempt => attempt.type === type)?.args; },
@@ -44,7 +80,9 @@ try {
         document.dispatchEvent(new Event('visibilitychange'));
       },
       deferCamera() { deferCamera = true; },
-      releaseCamera() { deferredCamera?.(); deferredCamera = undefined; }
+      releaseCamera() { deferredCamera?.(); deferredCamera = undefined; },
+      deferHistory() { deferHistory = true; },
+      releaseHistory() { deferredHistory?.(); deferredHistory = undefined; },
     };
     window.orca = {
       onMessage(callback) { receive = callback; },
@@ -69,14 +107,15 @@ try {
           case 'status':
             if (offline) error = 'offline';
             else result = {
-              state: 'printing', job: 'gear.gcode', progress: 42,
+              state, job: 'gear.gcode', progress: 42,
               temps: { nozzle: [205, 210], bed: [58, 60], chamber: [37, null] },
-              boxes: [{ id: 0, temperature: 27, humidity: 32, slots: [
-                { id: 0, name: '', type: 'PETG', color: '#4477ee', percent: 65 },
-                { id: 1, name: '', type: 'PLA', color: '#eeeeee', percent: 80 },
+              boxes: [{ id: 0, connected: true, temperature: 27, humidity: 32, slots: [
+                { id: 0, state: 1, name: '', type: 'PETG', color: '#4477ee', percent: 65, profile: { status: 'matched', name: 'Generic PETG @System', material: 'PETG' } },
+                { id: 1, state: 2, name: 'ABS', type: 'PLA', color: '#eeeeee', percent: 80, profile: { status: 'conflict' } },
                 { id: 3, state: 0, name: '', type: '', color: '', percent: null }
-              ] }],
-              timing: { elapsed_seconds: elapsed, remaining_seconds: 125, current_layer: 4, total_layers: 24 },
+              ] }, ...(window.extraBoxes || [])],
+              external: printer.protocol === 'native' ? { state: 1, type: 'TPU', name: 'TPU 95A', color: '#eedd77', percent: 77 } : null,
+              timing: { elapsed_seconds: elapsed, remaining_seconds: remaining, current_layer: 4, total_layers: 24 },
               diagnostics: { state_message: 'Stepper sensors ready', job_message: 'Layer change', error_code: '42' },
               actions: printer.enabled ? ['pause', 'cancel'] : []
             };
@@ -89,11 +128,26 @@ try {
               { path: 'subdir/a-very-long-filename-without-breakpoints-that-must-wrap-even-on-narrow-webviews.gcode', size_bytes: null, modified_at: null },
             ] };
             break;
+          case 'history':
+            result = { truncated: printer.protocol === 'native', jobs: [
+              { name: printer.protocol === 'native' ? 'native-frame.gcode' : 'moon-frame.gcode', state: 'complete', started_at: 1700000000, duration_seconds: 95 },
+              { name: 'cover & plate.gcode', state: 'historyFailed', started_at: null, duration_seconds: null },
+            ] };
+            break;
           case 'metadata':
             if (printer.protocol !== 'moonraker' || args.path !== 'parts/cover & plate.gcode') throw Error('wrong file target');
             result = { path: args.path, estimated_seconds: 3700, total_layers: 45, filament_mm: 1234, slicer: 'OrcaSlicer' };
             break;
-          case 'project': result = { status: 'ok', slots: [{ slot: 1, material: 'ASA', color: '#3366FF' }] }; break;
+          case 'project': result = { status: 'ok', slots: [
+            { slot: 1, material: 'ASA', color: '#3366FF' },
+            { slot: 2, material: ' petg ', color: '#4477EE' },
+            { slot: 3, material: 'PETG', color: '#000000' },
+            { slot: 4, material: 'PLA', color: '#EEEEEE' },
+            { slot: 5, material: 'TPU', color: '#EEDD77' },
+            { slot: 6, material: 'PETG', color: '' },
+          ] }; break;
+          case 'sync_status': result = printer.protocol === 'native' ? 'syncMatch' : 'syncMismatch'; break;
+          case 'live': result = { type: 'answer', sdp: 'printer-video' }; break;
           case 'camera': result = { jpeg: document.createElement('canvas').toDataURL('image/jpeg').split(',')[1] }; break;
           case 'controls': printer.enabled = args.enabled; result = config(); break;
           case 'send_settings':
@@ -115,9 +169,15 @@ try {
           default: throw Error('unexpected bridge request');
         }
         const reply = () => receive(structuredClone({ type: 'reply', id, result, error }));
-        if (type === 'camera' && deferCamera) {
+        if (type === 'live' && deferLive) {
+          deferLive = false;
+          deferredLive = reply;
+        } else if (type === 'camera' && deferCamera) {
           deferCamera = false;
           deferredCamera = reply;
+        } else if (type === 'history' && deferHistory) {
+          deferHistory = false;
+          deferredHistory = reply;
         } else setTimeout(reply, 0);
       }
     };
@@ -138,6 +198,31 @@ try {
   await button('Save printer').click();
   await page.getByText('gear.gcode', { exact: true }).waitFor();
   await page.getByText('PETG', { exact: true }).waitFor();
+  await page.getByText('Generic PETG @System', { exact: true }).waitFor();
+  await page.getByText(/Name and type disagree/).waitFor();
+  await page.getByText('External spool', { exact: true }).waitFor();
+  await page.locator('.external').getByText('TPU 95A').waitFor();
+  assert.equal(await page.locator('.cfs').getByText('TPU 95A').count(), 0);
+  assert.equal(await count('sync_status'), 0);
+  await button('Check sync setup').click();
+  await page.getByText(/The active preset matches this printer/).waitFor();
+  assert.deepEqual(await last('sync_status'), { device: 'one' });
+  const finish = page.locator('.timing time');
+  const updateTiming = async (state, seconds) => {
+    await page.evaluate(([state, seconds]) => window.testBridge.timing(state, seconds), [state, seconds]);
+    await page.clock.runFor(5_020);
+  };
+  await finish.waitFor();
+  await updateTiming('paused', 125);
+  assert.equal(await finish.count(), 0);
+  await updateTiming('printing', 0);
+  assert.equal(await finish.count(), 0);
+  await updateTiming('printing', 86400);
+  assert.equal(await finish.evaluate(time => {
+    const date = new Date(time.dateTime);
+    return time.textContent === date.toLocaleString('en', { hour: 'numeric', minute: '2-digit', day: 'numeric', month: 'short' });
+  }), true);
+  await updateTiming('printing', 125);
   await page.getByText('CFS unit 1', { exact: true }).waitFor();
   await page.getByText('Empty', { exact: true }).waitFor();
   assert.equal(await page.locator('.cfs li').last().locator('i, small').count(), 0);
@@ -145,11 +230,51 @@ try {
   await page.getByText('Stepper sensors ready', { exact: true }).waitFor();
   await page.getByText('Printer error 42', { exact: true }).waitFor();
   assert.equal(await count('files'), 0);
+  assert.equal(await count('history'), 0);
+  await button('Load history').click();
+  await page.getByText('native-frame.gcode', { exact: true }).waitFor();
+  assert.deepEqual(await last('history'), { device: 'one', retry: true });
+  const historySearch = page.getByLabel('Search history by filename');
+  await historySearch.fill('COVER &');
+  await page.getByText('cover & plate.gcode', { exact: true }).waitFor();
+  assert.equal(await page.getByText('native-frame.gcode', { exact: true }).count(), 0);
+  await historySearch.fill('missing');
+  await page.getByText('No filenames match this filter.').waitFor();
+  assert.equal(await count('history'), 1);
+  await fail('history', 'unavailable');
+  await button('Reload history').click();
+  await page.getByRole('alert').getByText('The printer rejected the request', { exact: false }).waitFor();
+  await page.getByText('Connected · Creality LAN').waitFor();
   assert.equal(await count('project'), 0);
   await button('Read project filaments').click();
   await page.getByText('ASA', { exact: true }).waitFor();
   assert.deepEqual(await last('project'), { device: 'one' });
   assert.equal(await page.getByText('ASA', { exact: true }).locator('..').locator('i').evaluate(node => node.style.backgroundColor), 'rgb(51, 102, 255)');
+  const comparisons = page.locator('.slots').last().locator('li small:last-child');
+  const noMatch = 'No confirmed exact match';
+  assert.deepEqual(await comparisons.allTextContents(), [
+    noMatch, 'Same material and RGB · CFS unit 1 · Slot 1', noMatch, noMatch, noMatch, 'Insufficient data',
+  ]);
+  await page.evaluate(() => {
+    const black = { state: 1, type: 'PETG', color: '#000000', profile: { status: 'matched', name: 'Generic PETG @System', material: 'PETG' } };
+    window.extraBoxes = [
+      { id: 1, connected: true, slots: [{ ...black, id: 3 }] },
+      { id: 2, connected: false, slots: [{ ...black, id: 0 }] },
+      { id: 3, connected: true, slots: [
+        { ...black, id: 0, state: 2 },
+        { ...black, id: 1, profile: { status: 'matched', name: 'Generic PETG HF @System', material: 'PETG HF' } },
+        { ...black, id: 2, state: 0 },
+      ] },
+    ];
+  });
+  await page.clock.runFor(5_020);
+  assert.equal(await comparisons.nth(2).textContent(), 'Same material and RGB · CFS unit 2 · Slot 4, CFS unit 4 · Slot 1');
+  await page.evaluate(() => { window.extraBoxes = []; window.testBridge.hidden(true); });
+  assert.equal(await comparisons.filter({hasText: 'Insufficient data'}).count(), 6);
+  await page.evaluate(() => window.testBridge.hidden(false));
+  await page.getByText('Same material and RGB · CFS unit 1 · Slot 1').waitFor();
+  assert.equal(await comparisons.nth(2).textContent(), noMatch);
+  assert.equal(await count('project'), 1);
   await button('Read details').click();
   await page.getByText('K2 Pro', { exact: true }).waitFor();
   assert.deepEqual(await last('info'), { device: 'one', retry: true });
@@ -214,6 +339,79 @@ try {
   await button('Capture snapshot').click();
   const photo = page.getByRole('img', { name: 'Camera snapshot' });
   await photo.waitFor();
+  const checkZoom = async () => {
+    const zoom = button('Zoom 2×');
+    await zoom.press('Enter');
+    await page.locator('.viewfinder.zoomed:focus').waitFor();
+    assert.equal(await zoom.getAttribute('aria-pressed'), 'true');
+    await page.keyboard.press('Escape');
+    assert.equal(await zoom.getAttribute('aria-pressed'), 'false');
+    assert.equal(await zoom.evaluate(node => node === document.activeElement), true);
+  };
+  await checkZoom();
+  const startLive = button('Start live video');
+  const stopLive = button('Stop live video');
+  const rtc = () => page.evaluate(() => window.testBridge.rtc());
+  const play = async () => {
+    await startLive.click();
+    await page.waitForFunction(() => window.testBridge.rtc().awaitingFrame);
+    await page.evaluate(() => window.testBridge.frame());
+    await page.getByText('Live video', { exact: true }).waitFor();
+  };
+  assert.equal(await count('live'), 0);
+  await play();
+  assert.equal(await photo.count(), 0);
+  assert.equal(await button('Capture snapshot').count(), 0);
+  assert.deepEqual(await last('live'), { device: 'one', sdp: 'local-video', retry: true });
+  assert.deepEqual(await rtc(), {
+    options: { iceServers: [] }, transceiver: { kind: 'video', direction: 'recvonly' },
+    offers: 1, answers: 1, answer: { type: 'answer', sdp: 'printer-video' }, closed: 0, awaitingFrame: true,
+  });
+  await checkZoom();
+  await page.clock.runFor(10_000);
+  await page.evaluate(() => window.testBridge.frame());
+  await page.clock.runFor(10_000);
+  await stopLive.waitFor();
+  await page.clock.runFor(5_050);
+  const noFrames = page.getByText(/Video stopped or no frames arrived/);
+  await noFrames.waitFor();
+  assert.equal((await rtc()).awaitingFrame, false);
+  assert.equal(await page.locator('video').evaluate(video => video.srcObject), null);
+  await page.clock.runFor(15_020);
+  assert.equal(await count('live'), 1);
+  await startLive.click();
+  await page.clock.runFor(15_020);
+  await noFrames.waitFor();
+  await fail('live', 'liveInvalid');
+  await startLive.click();
+  await page.getByText(/did not return a compatible local video session/).waitFor();
+  await page.getByText('Connected · Creality LAN').waitFor();
+  await play();
+  await page.evaluate(() => window.testBridge.disconnect());
+  await page.getByText(/Cannot open the local video feed/).waitFor();
+  await play();
+  await stopLive.click();
+  assert.equal((await rtc()).closed, 5);
+  await page.evaluate(() => window.testBridge.deferLive());
+  await startLive.click();
+  await stopLive.waitFor();
+  const beforeAnswer = await rtc();
+  await page.evaluate(() => window.testBridge.hidden(true));
+  await page.evaluate(() => window.testBridge.releaseLive());
+  assert.equal((await rtc()).answers, beforeAnswer.answers);
+  assert.equal(await finish.count(), 0);
+  assert.ok(await startLive.isDisabled());
+  assert.ok(await button('Capture snapshot').isDisabled());
+  const beforeShow = await count('status');
+  await page.evaluate(() => window.testBridge.hidden(false));
+  assert.ok(await count('status') > beforeShow);
+  await page.clock.runFor(5_020);
+  await play();
+  await button('Pause print').click();
+  assert.equal((await rtc()).awaitingFrame, false);
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await button('Capture snapshot').click();
+  await photo.waitFor();
   const auto = page.getByRole('checkbox', { name: 'Refresh snapshots while visible' });
   await auto.check();
   const cameraBefore = await count('camera');
@@ -247,6 +445,7 @@ try {
   await page.evaluate(() => window.testBridge.offline(true));
   await page.clock.runFor(5_020);
   await page.getByRole('alert').getByText('Printer did not answer', { exact: false }).waitFor();
+  assert.equal(await finish.count(), 0);
   assert.equal(await auto.isChecked(), false);
   assert.equal(await photo.count(), 0);
   assert.equal(await button('Pause print').count(), 0);
@@ -261,8 +460,26 @@ try {
   assert.equal(await photo.count(), 0);
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await auto.check();
+  await page.evaluate(() => window.testBridge.deferHistory());
+  await button('Load history').click();
+  await page.getByText('Loading print history…', { exact: true }).waitFor();
+  const statusDuringHistory = await count('status');
+  await page.clock.runFor(5_020);
+  assert.ok(await count('status') > statusDuringHistory);
+  await play();
   await select.selectOption('two');
   await page.getByText('Connected · Moonraker').waitFor();
+  assert.equal((await rtc()).awaitingFrame, false);
+  assert.equal(await startLive.count(), 0);
+  assert.equal(await page.locator('.external').count(), 0);
+  await button('Check sync setup').click();
+  await page.getByText(/The active preset points to another printer/).waitFor();
+  await page.evaluate(() => window.testBridge.releaseHistory());
+  assert.equal(await page.getByText('native-frame.gcode', { exact: true }).count(), 0);
+  assert.equal(await historySearch.count(), 0);
+  await button('Load history').click();
+  await page.getByText('moon-frame.gcode', { exact: true }).waitFor();
+  assert.deepEqual(await last('history'), { device: 'two', retry: true });
   assert.equal(await photo.count(), 0);
   assert.equal(await button('Pause print').count(), 0);
   assert.equal(await page.getByText('K2 Pro', { exact: true }).count(), 0);
@@ -316,11 +533,25 @@ try {
   await button('Visão geral').click();
   await page.getByText('Trabalho atual', { exact: true }).waitFor();
   await page.getByText('Unidade CFS 1', { exact: true }).waitFor();
+  await page.getByText('Carretel externo', { exact: true }).waitFor();
+  await page.getByText('Término previsto', { exact: true }).waitFor();
+  await page.getByText(/Nome e tipo divergem/).waitFor();
+  await button('Verificar sincronização').click();
+  await page.getByText(/O perfil ativo corresponde a esta impressora/).waitFor();
+  await page.evaluate(() => { window.RTCPeerConnection = undefined; });
+  await button('Iniciar vídeo ao vivo').click();
+  await page.getByText(/Esta janela do OrcaSlicer não recebe vídeo/).waitFor();
   await page.getByText('Vazio', { exact: true }).waitFor();
+  await button('Carregar histórico').click();
+  await page.getByLabel('Buscar no histórico por nome de arquivo').waitFor();
   await button('Listar arquivos').click();
   await page.getByText('Exibindo os primeiros 200 arquivos G-code.').waitFor();
   await button('Ler filamentos do projeto').click();
   await page.getByText('ASA', { exact: true }).waitFor();
+  await page.getByText('Mesmo material e RGB · Unidade CFS 1 · Posição 1').waitFor();
+  assert.equal(await page.locator('.slots .slot-title').evaluateAll(labels =>
+    labels.length > 0 && labels.every(label => label.offsetHeight < 2 * parseFloat(getComputedStyle(label).fontSize))
+  ), true);
   assert.equal(await noOverflow(), true);
   await button('Cancelar impressão').click();
   await dialog.getByText('Confirme o comando de impressão', { exact: true }).waitFor();
@@ -337,7 +568,7 @@ try {
   assert.equal(await noOverflow(), true);
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
-  console.log('Offline Chrome passed. Verified en and pt-BR, dark/light at 320 px, command and setting rollbacks, read-only details and project filaments, and opt-in camera lifetime.');
+  console.log('Offline Chrome passed. Verified en and pt-BR, dark/light at 320 px, command and setting rollbacks, read-only history, details and project filaments, and opt-in camera lifetime.');
 } finally {
   await browser.close();
 }
