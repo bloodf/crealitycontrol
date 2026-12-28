@@ -450,7 +450,11 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
         set_on_subscribe_failure_fn = _unused_callback
         set_server_callback = _unused_callback
 
-        def _emit(self, generation, name, *args):
+        def _emit(self, generation, name, *args, context=False):
+            # context: the preset context a CFS status was built from; False skips the check.
+            with self._lock:
+                queue = self._callbacks.get("queue")
+
             def deliver():
                 with self._lock:
                     if self._closed or generation != self._generation:
@@ -459,12 +463,19 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
                         device = self._target
                         if device is None or not self._current(device, generation):
                             return
+                        if queue is not None and context is not False:
+                            # Orca runs this on its UI thread and changes the printer preset there, often without
+                            # reconnecting or asking for pushall. Drop a status built for another preset or nozzle;
+                            # the woken worker sends one for the active preset.
+                            fresh = _preset_context(device)
+                            if fresh != context:
+                                self._context = (generation, fresh)
+                                self._wake.set()
+                                return
                     fn = self._callbacks.get(name)
                     if fn is not None:
                         fn(*args)
 
-            with self._lock:
-                queue = self._callbacks.get("queue")
             try:
                 if queue is None:
                     deliver()
@@ -638,7 +649,7 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
                                 self._firmware = firmware
                         self._emit(generation, "connection", 0, dev_id, "")
                     connected = True
-                    self._emit(generation, "status", dev_id, status)
+                    self._emit(generation, "status", dev_id, status, context=context)
                 self._wake.wait(3)
 
         def _job_target(self, params):

@@ -737,6 +737,182 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(seen[0], contexts[0])
         self.assertEqual(seen[-1], contexts[1])
 
+    def host_preset(self, **values):
+        """OrcaSlicer's edited printer preset, bound to the Hi at 10.8.0.1, and the threads that read it."""
+        fields = {
+            "printer_agent": self.module.AGENT_ID,
+            "print_host": "http://10.8.0.1:7125",
+            "printer_model": "Creality Hi",
+            "nozzle_diameter": "0.4",
+            **values,
+        }
+        readers = []
+
+        def read(key):
+            readers.append(threading.current_thread())
+            return fields.get(key)
+
+        preset = types.SimpleNamespace(config_value=read)
+        self.orca.host.preset_bundle = lambda: types.SimpleNamespace(
+            current_printer_preset=lambda: preset
+        )
+        return fields, readers
+
+    def cfs_view(self):
+        slot = {"id": 0, "state": 1, "type": "PLA", "name": "", "color": "#FFFFFF"}
+        return {**self.view, "boxes": [{"id": 0, "slots": [slot]}]}
+
+    @staticmethod
+    def spooler_by_nozzle(device, view, devices, folder, context):
+        # Spooler labels with the nozzle when it knows two Hi presets: "Creality Hi 0.4" and "Creality Hi 0.6".
+        ids = {("Creality Hi", "0.4"): "SPL0000000004", ("Creality Hi", "0.6"): "SPL0000000006"}
+        return {(0, 0): ids[context]} if context in ids else {}
+
+    def test_nozzle_change_without_reconnect_or_pushall_reaches_the_device_tab(self):
+        # OrcaSlicer 2.5.4 changes the printer preset on its UI thread. For the same agent and address it calls
+        # neither connect_printer nor pushall, so only the UI queue it gave the plugin sees the new preset.
+        ui_jobs = queue.Queue()
+        ui = threading.Thread(
+            target=lambda: [job() for job in iter(ui_jobs.get, None)], daemon=True
+        )
+        ui.start()
+        self.addCleanup(lambda: (ui_jobs.put(None), ui.join(timeout=2)))
+        delivered = queue.Queue()
+        self.agent.set_queue_on_main_fn(ui_jobs.put)
+        self.agent.set_on_local_message_fn(
+            lambda dev_id, raw: delivered.put(
+                json.loads(raw)["print"]["ams"]["ams"][0]["tray"][0]["tray_info_idx"]
+            )
+        )
+        connect = Mock(wraps=self.agent.connect_printer)
+        pushall = Mock(wraps=self.agent.send_message_to_printer)
+        self.agent.connect_printer, self.agent.send_message_to_printer = connect, pushall
+
+        def on_ui(job):
+            done = queue.Queue()
+            ui_jobs.put(lambda: done.put(job()))
+            return done.get(timeout=2)
+
+        def change(new):
+            # Statuses already queued before the change are delivered after it, as wx CallAfter does.
+            def run():
+                fields.update(new)
+                return delivered.qsize()
+
+            for _ in range(on_ui(run)):
+                delivered.get()  # delivered before the change
+            self.agent._wake.set()  # the next 3 s poll, sooner
+            after = [delivered.get(timeout=5)]
+            if after[-1] != want[new["nozzle_diameter"]]:
+                self.agent._wake.set()
+                after.append(delivered.get(timeout=5))
+            return after
+
+        want = {"0.4": "SPL0000000004", "0.6": "SPL0000000006"}
+        for case, values in (
+            ("system preset per nozzle", {}),
+            ("user copy of the 0.4 preset with its nozzle edited", {"inherits": "Creality Hi 0.4 nozzle"}),
+        ):
+            with (
+                self.subTest(case),
+                patch.object(self.module, "_probe", return_value=self.cfs_view()),
+                patch.object(self.module, "_spooler_ids", side_effect=self.spooler_by_nozzle),
+            ):
+                fields, readers = self.host_preset(**values)
+                try:
+                    self.assertEqual(on_ui(self.connect), 0)
+                    self.assertEqual(delivered.get(timeout=2), want["0.4"])
+                    for old, new in (("0.4", "0.6"), ("0.6", "0.4")):
+                        after = change({"nozzle_diameter": new})
+                        self.assertEqual(after[-1], want[new])
+                        self.assertNotIn(want[old], after, f"{old} preset after switching to {new}")
+                    self.assertEqual(connect.call_count, 1)
+                    pushall.assert_not_called()
+                    self.assertEqual({t.name for t in readers}, {ui.name})
+                finally:
+                    self.agent.disconnect_printer()
+                    on_ui(lambda: None)
+                    while not delivered.empty():
+                        delivered.get()
+                    connect.reset_mock()
+
+    def test_late_ui_queue_runs_no_extra_calls_and_drops_old_preset_statuses(self):
+        fields, readers = self.host_preset()
+        scheduled = queue.Queue()
+        delivered = []
+        self.agent.set_queue_on_main_fn(scheduled.put)
+        self.agent.set_on_local_message_fn(
+            lambda dev_id, raw: delivered.append(
+                json.loads(raw)["print"]["ams"]["ams"][0]["tray"][0]["tray_info_idx"]
+            )
+        )
+        polled = threading.Semaphore(0)
+
+        def spooler_ids(*args):
+            polled.release()
+            return self.spooler_by_nozzle(*args)
+
+        with (
+            patch.object(self.module, "_probe", return_value=self.cfs_view()),
+            patch.object(self.module, "_spooler_ids", side_effect=spooler_ids),
+        ):
+            self.assertEqual(self.connect(), 0)
+            self.assertTrue(polled.acquire(timeout=2))
+            fields.update(nozzle_diameter="0.6")  # the UI changes preset, then stalls
+            reads = len(readers)
+            for _ in range(3):
+                self.agent._wake.set()
+                self.assertTrue(polled.acquire(timeout=2))
+            # One callable per poll (connection, then four statuses): no queued preset reads pile up.
+            deadline = threading.Event()
+            while scheduled.qsize() < 5 and not deadline.wait(0.01):
+                pass
+            self.assertEqual(scheduled.qsize(), 5)
+            self.assertEqual(len(readers), reads)  # nothing read off the UI thread
+            stalled = [scheduled.get() for _ in range(5)]
+            for job in stalled:
+                job()
+            self.assertEqual(delivered, [])  # all four were built for the 0.4 preset
+            self.assertTrue(polled.acquire(timeout=2))
+            scheduled.get(timeout=2)()
+            self.assertEqual(delivered, ["SPL0000000006"])
+            # A status queued before unload or reconnection is dropped without reading the preset.
+            self.agent._wake.set()
+            late = scheduled.get(timeout=2)
+            fields.update(nozzle_diameter="0.4")
+            self.assertEqual(self.agent.disconnect_printer(), 0)
+            reads = len(readers)
+            late()
+            self.assertEqual((delivered, len(readers)), (["SPL0000000006"], reads))
+
+    def test_without_a_ui_queue_the_worker_never_reads_the_preset(self):
+        fields, readers = self.host_preset()
+        updates = queue.Queue()
+        self.agent.set_on_local_message_fn(
+            lambda dev_id, raw: updates.put(
+                json.loads(raw)["print"]["ams"]["ams"][0]["tray"][0]["tray_info_idx"]
+            )
+        )
+        with (
+            patch.object(self.module, "_probe", return_value=self.cfs_view()),
+            patch.object(self.module, "_spooler_ids", side_effect=self.spooler_by_nozzle),
+        ):
+            self.assertEqual(self.connect(), 0)
+            self.assertEqual(updates.get(timeout=2), "SPL0000000004")
+            fields.update(nozzle_diameter="0.6")
+            reads = len(readers)
+            self.agent._wake.set()
+            self.assertEqual(updates.get(timeout=2), "SPL0000000004")  # unchanged until pushall
+            self.assertEqual(len(readers), reads)
+            self.assertEqual(
+                self.agent.send_message_to_printer(
+                    FIRST, '{"pushing":{"command":"pushall"}}', 0, 0
+                ),
+                0,
+            )
+            while (value := updates.get(timeout=2)) != "SPL0000000006":
+                self.assertEqual(value, "SPL0000000004")
+
     def test_orca_automatic_lan_commands_use_only_status(self):
         updates = queue.Queue()
         self.agent.set_on_local_message_fn(

@@ -10,6 +10,7 @@ import copy
 import importlib.util
 import json
 import os
+import queue
 import shutil
 import sys
 import tempfile
@@ -24,7 +25,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
 SPOOLER_ROOT = Path(os.environ["SPOOLER_SRC"]).resolve()
-SPOOLER_VERSION = "0.48.4"
+# CI runs v0.48.4; SPOOLER_VERSION names another release when SPOOLER_SRC holds one.
+SPOOLER_VERSION = os.environ.get("SPOOLER_VERSION") or "0.48.4"
 FIRST, SECOND = "a" * 32, "b" * 32
 TARGET = "Creality K2 Pro (0.4 nozzle)"
 
@@ -166,15 +168,15 @@ class JointTest(unittest.TestCase):
         for key in ("HOME", "APPDATA", "XDG_CONFIG_HOME"):
             os.environ[key] = str(cls.tmp / "home")
         cls.orca = orca = loader._stub_orca()
-        preset = types.SimpleNamespace(
-            config_value=lambda key: {
-                "printer_agent": "crealitycontrol",
-                "print_host": "10.8.0.1",
-                "printhost_port": "",
-                "printer_model": "Creality K2 Pro",
-                "nozzle_diameter": "0.4",
-            }.get(key)
-        )
+        # OrcaSlicer's edited printer preset; a test may change it as the UI does.
+        cls.fields = {
+            "printer_agent": "crealitycontrol",
+            "print_host": "10.8.0.1",
+            "printhost_port": "",
+            "printer_model": "Creality K2 Pro",
+            "nozzle_diameter": "0.4",
+        }
+        preset = types.SimpleNamespace(config_value=lambda key: cls.fields.get(key))
         orca.host.plugin = types.SimpleNamespace(storage=lambda: str(cls.storage))
         orca.host.app_info = lambda: {"language": "en"}
         orca.host.preset_bundle = lambda: types.SimpleNamespace(
@@ -374,6 +376,70 @@ class JointTest(unittest.TestCase):
         )
         trays = agent._ams(device, view)["ams"][0]["tray"]
         self.assertEqual(trays[0]["tray_info_idx"], "OFDSrzZ8")
+
+    def test_device_tab_follows_a_nozzle_change_without_reconnect_or_pushall(self):
+        # OrcaSlicer changes the printer preset on its UI thread and, for the same agent and address, neither
+        # reconnects nor asks for pushall. The agent's statuses go through the UI queue the host gave it.
+        self.start_spooler()
+        printers = self.sp.target_printers(printer_presets("0.4", "0.6"))
+        targets = {p["label"]: p["target"] for p in printers}
+        self.assertEqual(sorted(targets), ["Creality K2 Pro 0.4", "Creality K2 Pro 0.6"])
+        names, files, want = {}, {}, {}
+        for nozzle in ("0.4", "0.6"):
+            key = (31, targets["Creality K2 Pro " + nozzle])
+            names[key] = f"Generic Matte Black {nozzle} @Creality K2 Pro"
+            want[nozzle] = self.sp.spooler_filament_id(key)
+            files[names[key] + ".json"] = {"filament_id": want[nozzle]}
+        self.assertNotEqual(want["0.4"], want["0.6"])
+        self.sp.publish_profiles(names, printers, files)
+        fields = dict(self.fields)
+        self.addCleanup(self.fields.update, fields)
+
+        ui_jobs = queue.Queue()
+        ui = threading.Thread(
+            target=lambda: [job() for job in iter(ui_jobs.get, None)], daemon=True
+        )
+        ui.start()
+        self.addCleanup(lambda: (ui_jobs.put(None), ui.join(timeout=2)))
+
+        def on_ui(job):
+            done = queue.Queue()
+            ui_jobs.put(lambda: done.put(job()))
+            return done.get(timeout=5)
+
+        delivered = queue.Queue()
+        agent = self.cc.agent.CrealityAgent()
+        agent.on_load()
+        self.addCleanup(agent.on_unload)
+        agent.set_queue_on_main_fn(ui_jobs.put)
+        agent.set_on_local_message_fn(
+            lambda dev_id, raw: delivered.put(
+                json.loads(raw)["print"]["ams"]["ams"][0]["tray"][0]["tray_info_idx"]
+            )
+        )
+        probe = mock.patch.object(
+            self.cc.agent, "_probe", side_effect=lambda d: copy.deepcopy(self.view)
+        )
+        probe.start()
+        self.addCleanup(probe.stop)
+        firmware = mock.patch.object(self.cc.agent, "_firmware_version", return_value="")
+        firmware.start()
+        self.addCleanup(firmware.stop)
+        params = types.SimpleNamespace(
+            dev_id=FIRST, host="10.8.0.1", port="", use_ssl=False
+        )
+        self.assertEqual(on_ui(lambda: agent.connect_printer(params)), 0)
+        self.assertEqual(delivered.get(timeout=5), want["0.4"])
+        for old, new in (("0.4", "0.6"), ("0.6", "0.4")):
+            def change(nozzle=new):
+                self.fields.update(nozzle_diameter=nozzle)
+                return delivered.qsize()
+
+            for _ in range(on_ui(change)):
+                delivered.get()  # delivered before the change
+            agent._wake.set()  # the next 3 s poll, sooner
+            self.assertEqual(delivered.get(timeout=5), want[new], f"after {old} to {new}")
+        self.assertEqual(self.fake.writes(), [])
 
     def test_fallback_unload_and_reload(self):
         page, posted, _ = self.open_page()
