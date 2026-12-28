@@ -189,6 +189,33 @@ try {
   const last = (type) => page.evaluate((name) => window.testBridge.last(name), type);
   const fail = (type, code) => page.evaluate(([name, key]) => window.testBridge.fail(name, key), [type, code]);
   const noOverflow = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+  // A matched spool's grams stay on one line with their unit, and the slot title text is one flex item.
+  const spoolLayout = async (name) => {
+    await page.evaluate(spoolName => {
+      window.spoolerView = { summary: { state: 'ok', age: 1, unplaced: 0 }, slots: { 0: { spool: { id: 34, name: spoolName, grams: 455 } } } };
+    }, name);
+    await page.clock.runFor(5_020);
+    await page.getByText(`#34 · ${name} · 455 g`, { exact: true }).waitFor();
+    const size = page.viewportSize();
+    for (const width of [920, 360, 320]) {
+      await page.setViewportSize({ width, height: size.height });
+      assert.deepEqual(await page.evaluate(() => ({
+        titles: [...document.querySelectorAll('.cfs .slot-title')].every(title =>
+          [...title.childNodes].every(node => node.nodeType !== Node.TEXT_NODE || !node.textContent.trim())),
+        grams: [...document.querySelectorAll('.cfs .spool')].map(spool => {
+          const walker = document.createTreeWalker(spool, NodeFilter.SHOW_TEXT);
+          let text = walker.nextNode();
+          while (text && !text.textContent.includes('455')) text = walker.nextNode();
+          const range = document.createRange();
+          range.setStart(text, text.textContent.indexOf('455'));
+          range.setEnd(text, text.textContent.length);
+          return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
+        }),
+      })), { titles: true, grams: [1] }, `spool layout at ${width} px`);
+      assert.equal(await noOverflow(), true);
+    }
+    await page.setViewportSize(size);
+  };
   await page.clock.install();
   await page.goto('http://example.test/');
   await page.waitForFunction(() => document.documentElement.dataset.orcaUiTheme === 'dark');
@@ -241,6 +268,7 @@ try {
   await page.getByText(/“Bench printer S1” to “Bench printer S16”.*must be unique in Spoolman.*external spool is not matched/).waitFor();
   assert.equal(await page.locator('.cfs .slot-title').first().textContent(), 'Slot 1 · S1');
   assert.equal(await page.locator('.cfs .slot-title').last().textContent(), 'Slot 4 · S4');
+  await spoolLayout('Creality Hyper PLA Graphite Grey');
   await page.evaluate(() => { window.spoolerView = { summary: { state: 'stale', age: 400 } }; });
   await page.clock.runFor(5_020);
   await page.getByText(/more than 2 minutes old/).waitFor();
@@ -569,6 +597,8 @@ try {
   await page.getByText('Carretel oculto: vários carretéis usam esta localização.').waitFor();
   await page.getByText(/Localização dele no Spoolman como “Bench printer S1”.*único no Spoolman/).waitFor();
   assert.equal(await noOverflow(), true);
+  await spoolLayout('Creality Hyper PLA Cinza Grafite');
+  assert.equal(await page.locator('.cfs .slot-title').first().textContent(), 'Posição 1 · S1');
   await page.evaluate(() => { window.spoolerView = undefined; });
   await button('Verificar sincronização').click();
   await page.getByText(/O perfil ativo corresponde a esta impressora/).waitFor();
@@ -602,7 +632,7 @@ try {
   assert.equal(await noOverflow(), true);
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
-  console.log('Offline Chrome passed. Verified en and pt-BR, dark/light at 320 px, command and setting rollbacks, read-only history, details and project filaments, Spooler spools by CFS position, and opt-in camera lifetime.');
+  console.log('Offline Chrome passed. Verified en and pt-BR, dark/light at 320 px, command and setting rollbacks, read-only history, details and project filaments, Spooler spools by CFS position with one-line grams and slot titles at 920, 360 and 320 px, and opt-in camera lifetime.');
 } finally {
   await browser.close();
 }

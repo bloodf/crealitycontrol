@@ -7,9 +7,14 @@ Spooler has no CFS support of its own. The position comes from the Spoolman **Lo
 ## Set the location
 
 1. In Creality Control, give each printer a name that no other printer uses, in this plugin, in Kobra Control or U1 Control, or anywhere else in Spoolman. Case and repeated spaces are ignored when names are compared.
-2. In Spoolman, edit the spool and set **Location** to the printer name followed by a space and `S` with the position number. For a printer named `Workshop K2`, the first slot of unit 1 is `Workshop K2 S1`.
-3. Number positions by unit, never by order of connection: unit 1 uses S1 to S4, unit 2 uses S5 to S8, unit 3 uses S9 to S12 and unit 4 uses S13 to S16. Position = 4 × (unit − 1) + slot. If unit 2 is missing, unit 3 still starts at S9.
-4. Open Spooler’s tab so it reads Spoolman. Creality Control shows stock that Spooler read in the last 2 minutes.
+2. Set the spool’s location to the exact printer name, one space, `S` and the position number without a leading zero. For a printer named `Workshop K2`, the first slot of unit 1 is `Workshop K2 S1`. `Workshop K2 S01`, `Workshop K2-S1` and `Workshop K2S1` are not read. In Spooler 0.48.4, open **Spools**, open the spool’s actions menu, choose **Move**, type the text in **Location** and choose **Save**. **Edit** > **Location** in Spooler, or the location field in Spoolman, does the same.
+3. Number positions by unit, never by order of connection: unit 1 uses S1 to S4, unit 2 uses S5 to S8, unit 3 uses S9 to S12 and unit 4 uses S13 to S16. Position = 4 × (unit − 1) + slot. If unit 2 is missing, unit 3 still starts at S9: its first slot on `Workshop K2` is `Workshop K2 S9`.
+4. Give each position to one spool. Spooler does not check for duplicates when you type a location, so clear the label from the previous spool first. Two spools with the same label are both hidden.
+5. Open Spooler’s tab so it reads Spoolman. Creality Control shows stock that Spooler read in the last 2 minutes.
+
+To undo, open the spool in **Spools** > **Move**, empty **Location** and choose **Save**. Spooler confirms with “Spool <name> has no location now.” and gives no warning when the spool held an `S` position. The slot stops showing the spool after Spooler’s next Spoolman read.
+
+Spooler 0.48.4 has no Creality printer card and no **Assign spool** button for CFS positions. Typing the location is the only way to link a spool to a CFS position.
 
 When Spooler is running, the CFS panel shows `S1` to `S16` next to each slot and the spool number, name and remaining grams under a matched slot. The external spool is never matched and does not use an S position.
 
@@ -25,6 +30,10 @@ Creality Control hides the spool instead of guessing when:
 - The spool material and the material the printer reports start with different families, such as PLA and PETG.
 
 The page receives only the spool number, name and remaining grams for matched slots. It never receives the Spoolman address, other spools or locations.
+
+## What other plugins see
+
+Inside the same OrcaSlicer, Creality Control joins the in-memory plugin mesh as `crealitycontrol` and publishes its saved printers. Each entry has the printer name, its address with the port and the connection type (`creality-lan` or `creality-moonraker`). The entry also carries the plugin name and version, a session ID, the start time and the OrcaSlicer process ID. Other plugins in that OrcaSlicer, such as Spooler, Kobra Control or U1 Control, can read it, for example to detect a printer name that is used twice. Creality Control publishes no capabilities, API keys, camera ports, printer status, spools or files. It writes no presence file and sends nothing over the network for the mesh.
 
 ## Device tab presets
 

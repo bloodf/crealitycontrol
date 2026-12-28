@@ -621,14 +621,14 @@ onBeforeUnmount(() => {
             <p v-if="!box.slots.length" class="hint">{{ t('noSlots') }}</p>
             <ul v-else class="slots">
               <li v-for="slot in box.slots" :key="slot.id">
-                <div class="slot-title"><i v-if="slot.color" :style="{ backgroundColor: slot.color }"></i>{{ t('slot') }} {{ slot.id + 1 }}<span v-if="spooler"> · S{{ box.id * 4 + slot.id + 1 }}</span></div>
+                <div class="slot-title"><i v-if="slot.color" :style="{ backgroundColor: slot.color }"></i><span>{{ t('slot') }} {{ slot.id + 1 }}<template v-if="spooler"> · S{{ box.id * 4 + slot.id + 1 }}</template></span></div>
                 <strong>{{ slot.state === 0 ? t('emptySlot') : slot.type || slot.name || t('unread') }}</strong>
                 <small v-if="slot.name && slot.name !== slot.type">{{ slot.name }}</small>
                 <small v-if="slot.profile && slot.state !== 0 && box.connected !== false">
                   {{ slot.profile.status === 'matched' ? slot.profile.name : t('profile_' + slot.profile.status) }}
                 </small>
                 <small v-if="slot.percent != null">{{ fmt(slot.percent) }}%</small>
-                <small v-if="spooler && slot.spool" class="spool">#{{ slot.spool.id }} · {{ slot.spool.name }}<template v-if="slot.spool.grams != null"> · {{ unit(slot.spool.grams, 'gram') }}</template></small>
+                <small v-if="spooler && slot.spool" class="spool">#{{ slot.spool.id }} · {{ slot.spool.name }}<template v-if="slot.spool.grams != null"> · <span class="grams">{{ unit(slot.spool.grams, 'gram') }}</span></template></small>
                 <small v-else-if="spooler && slot.spool_state">{{ t('spool_' + slot.spool_state) }}</small>
               </li>
             </ul>
@@ -902,6 +902,7 @@ figure { margin: 0; min-width: 0; }
 .viewfinder.zoomed :is(img, video) { width: 200%; max-width: none; max-height: none; }
 .spooler { display: grid; gap: 4px; }
 .slots small.spool { color: var(--oui-text); font-weight: 700; }
+.slots small.spool .grams { white-space: nowrap; }
 .external { display: grid; gap: 5px; overflow-wrap: anywhere; }
 figcaption { margin-top: 6px; }
 dialog { margin: auto; max-width: min(420px, calc(100% - 24px)); }
