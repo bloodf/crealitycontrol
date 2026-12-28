@@ -27,7 +27,7 @@ python3 -m unittest discover -s tests -v
 npm --prefix ui run test:page
 ```
 
-Instale `dist/crealitycontrol_any.whl` a partir de um arquivo no gerenciador de plugins do OrcaSlicer e abra **Creality Control**. A soma de verificação fica em `dist/SHA256SUMS`. O pacote inclui a interface Vue e as licenças de terceiros. A execução usa a biblioteca padrão do Python e a API do OrcaSlicer.
+No gerenciador de plugins do OrcaSlicer, escolha **Instalar plugin local** e selecione `dist/crealitycontrol_any.whl`. Ative o plugin e abra **Creality Control**. A soma de verificação fica em `dist/SHA256SUMS`. O pacote inclui a interface Vue e as licenças de terceiros. A execução usa a biblioteca padrão do Python e a API do OrcaSlicer.
 
 Os testes usam impressoras simuladas e um substituto local da interface do OrcaSlicer. Consulte o [roteiro de validação](docs/release.md).
 
@@ -62,9 +62,17 @@ O plugin confere o trabalho novamente antes de enviar o comando, mas a impressã
 
 ## Aba Dispositivo e envio
 
-O painel funciona de forma independente. Se o OrcaSlicer oferecer a API de agentes de impressora, um perfil com `printer_agent = crealitycontrol` permite acompanhar uma máquina salva na aba **Dispositivo**. Selecione a impressora também nessa aba.
+O painel funciona de forma independente. Se você só precisa do painel, mantenha o método de envio atual.
 
-O agente informa os slots do CFS pela rede local ou pela extensão do Moonraker na Creality Hi para a [sincronização manual de filamentos](docs/device.md#filament-sync). Confira cada posição, cor e perfil no OrcaSlicer antes de fatiar. O fatiador pode atribuir um perfil padrão a um slot vazio ou desconhecido.
+Para usar a aba **Dispositivo** no OrcaSlicer 2.5.4, siga estas etapas.
+
+1. Em **Preferências**, abra **Desenvolvedor** e procure **Recursos Experimentais**. A opção **Usar agentes de impressora em vez de hosts de impressão** muda o envio para todas as impressoras, exceto as da Bambu Lab. Ative-a somente se quiser essa mudança.
+2. Edite uma cópia do perfil da impressora no modo avançado. Em **Informações básicas**, na seção **Avançado**, abra **Agente de Impressora** e escolha **Creality Control LAN**. Salve a cópia.
+3. Selecione a impressora em **Dispositivo**. Confira se o nome é o mesmo no painel do plugin e nessa aba. Para desfazer o teste, volte ao perfil original e restaure a opção anterior em **Preferências**.
+
+Veja o [guia do agente](docs/device.md#connect-a-saved-printer) para verificar o endereço, a porta e a conexão.
+
+O agente informa os slots do CFS pela rede local ou pela extensão do Moonraker na Creality Hi para a [sincronização manual de filamentos](docs/device.md#filament-sync). Ao usar **Sincronizar lista de filamentos do AMS**, confira cada posição, cor e perfil antes de fatiar. O fatiador pode atribuir um perfil padrão a um slot vazio ou desconhecido.
 
 Somente no **Moonraker**, ative **Permitir envio de G-code** para a impressora desejada em **Configurações**. Reinicie o OrcaSlicer e autorize a leitura dos arquivos temporários de fatiamento. **Enviar** grava a mesa escolhida com um nome novo em `gcodes`, sem iniciar nem enfileirar a impressão. Essa permissão independe dos comandos de pausa, retomada e cancelamento. Se o envio expirar ou for cancelado, confira a lista de arquivos antes de repetir. O envio pela conexão Creality LAN e o comando **Imprimir** continuam indisponíveis. Consulte a [comparação com outros plugins](docs/device.md) e os [limites por firmware](docs/compatibility.md).
 
