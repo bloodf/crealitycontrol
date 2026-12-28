@@ -412,42 +412,45 @@ class SpoolsTests(unittest.TestCase):
             profiles = spools.read_profiles(storage, started)
             context = ("Creality  K2 Pro", "0.4")
             self.assertEqual(
-                spools.tray_id(profiles, 5, row(5, "", filament=31), context), "SPS5"
+                spools.tray_preset(profiles, 5, row(5, "", filament=31), context),
+                ("_local/spooler/Spool 5", "SPS5"),
             )
             self.assertEqual(
-                spools.tray_id(profiles, 6, row(6, "", filament=31), context), "SPA1"
+                spools.tray_preset(profiles, 6, row(6, "", filament=31), context),
+                ("_local/spooler/Black 0.4", "SPA1"),
             )
             self.assertEqual(
-                spools.tray_id(
+                spools.tray_preset(
                     profiles, 6, row(6, "", filament=31), ("Creality K2 Pro", "0.8")
                 ),
-                "",
+                None,
             )
             # "Creality K2 Pro" alone does not name the nozzle: Generic stays, for any nozzle.
             for nozzle in ("0.4", "0.6", ""):
                 self.assertEqual(
-                    spools.tray_id(
+                    spools.tray_preset(
                         profiles,
                         6,
                         row(6, "", filament=32),
                         ("Creality K2 Pro", nozzle),
                     ),
-                    "",
+                    None,
                 )
             self.assertEqual(
-                spools.tray_id(
+                spools.tray_preset(
                     profiles, 6, row(6, "", filament=32), ("Creality K2", "0.4")
                 ),
-                "",
+                None,
             )
             self.assertEqual(
-                spools.tray_id(profiles, 6, row(6, "", filament=33), context), ""
+                spools.tray_preset(profiles, 6, row(6, "", filament=33), context), None
             )
             self.assertEqual(
-                spools.tray_id(profiles, 6, row(6, "", filament=34), context), ""
+                spools.tray_preset(profiles, 6, row(6, "", filament=34), context), None
             )
             self.assertEqual(
-                spools.tray_id(profiles, 6, row(6, "", filament=None), context), ""
+                spools.tray_preset(profiles, 6, row(6, "", filament=None), context),
+                None,
             )
             self.assertIsNone(
                 spools.read_profiles(storage, time.time() + 60)
@@ -475,18 +478,18 @@ class SpoolsTests(unittest.TestCase):
         generic = agent._ams(target, copy.deepcopy(view))["ams"][0]["tray"]
         self.assertEqual(generic[0]["tray_info_idx"], "OFesA6rF")
 
-    def test_spooler_ids_fall_back_to_generic_without_profiles_or_context(self):
+    def test_spooler_candidates_fall_back_to_generic_without_profiles_or_context(self):
         view = native_fixture("k2pro_box_sample.json")
         self.publish([row(1, "Workshop K2 S1")])
         target = device()
         self.assertEqual(
-            agent._spooler_ids(
+            agent._spooler_candidates(
                 target, copy.deepcopy(view), {target.id: target}, None, ("K2", "0.4")
             ),
             {},
         )
         self.assertEqual(
-            agent._spooler_ids(
+            agent._spooler_candidates(
                 target, copy.deepcopy(view), {target.id: target}, None, None
             ),
             {},
@@ -498,7 +501,7 @@ class SpoolsTests(unittest.TestCase):
         target = device()
         with patch.object(spools, "match", side_effect=KeyError("boom")):
             self.assertEqual(
-                agent._spooler_ids(
+                agent._spooler_candidates(
                     target, view, {target.id: target}, None, ("K2", "0.4")
                 ),
                 {},
@@ -507,6 +510,8 @@ class SpoolsTests(unittest.TestCase):
     def test_preset_context_requires_the_bound_preset(self):
         target = device()
         preset = SimpleNamespace(
+            name="K2",
+            is_system=True,
             config_value=lambda key: {
                 "printer_agent": "crealitycontrol",
                 "print_host": "10.8.0.1",
@@ -518,13 +523,61 @@ class SpoolsTests(unittest.TestCase):
         host = SimpleNamespace(
             host=SimpleNamespace(
                 preset_bundle=lambda: SimpleNamespace(
-                    current_printer_preset=lambda: preset
+                    current_printer_preset=lambda: preset,
+                    printers=SimpleNamespace(get_selected_preset=lambda: preset),
                 )
             )
         )
         with patch.object(agent, "orca", host):
-            self.assertEqual(agent._preset_context(target), ("Creality K2 Pro", "0.4"))
+            self.assertEqual(
+                agent._preset_context(target), ("Creality K2 Pro", "0.4", "K2", "K2")
+            )
             self.assertIsNone(agent._preset_context(device(host="10.8.0.5")))
+            saved = SimpleNamespace(
+                name=preset.name,
+                is_system=True,
+                config_value={
+                    "printer_model": "Creality K2 Pro",
+                    "nozzle_diameter": "0.6",
+                }.get,
+            )
+            bundle = host.host.preset_bundle()
+            host.host.preset_bundle = lambda: bundle
+            bundle.printers.get_selected_preset = lambda: saved
+            self.assertIsNone(agent._preset_context(target))
+
+    def test_live_spooler_validation_uses_the_saved_preset_and_falls_back_per_slot(
+        self,
+    ):
+        context = ("Creality Hi", "0.6", "Workshop", 'Creality Hi "HF" (0.6 nozzle)')
+        name = "_local/spooler/PLA"
+        candidates = {
+            (0, 0): (name, "SPPLA"),
+            (0, 1): ("_local/spooler/PETG", "SPPETG"),
+        }
+        saved = SimpleNamespace(
+            name=name,
+            is_compatible=True,
+            config_value={"compatible_printers": json.dumps(context[-1])}.get,
+        )
+        filaments = SimpleNamespace(
+            get_selected_preset_name=lambda: name,
+            get_selected_preset=lambda: saved,
+            find_preset=lambda _: None,
+        )
+        host = SimpleNamespace(
+            host=SimpleNamespace(
+                preset_bundle=lambda: SimpleNamespace(filaments=filaments)
+            )
+        )
+        with patch.object(agent, "orca", host):
+            self.assertEqual(
+                agent._compatible_spooler_ids(candidates, context), {(0, 0): "SPPLA"}
+            )
+            saved.is_compatible = False
+            self.assertEqual(agent._compatible_spooler_ids(candidates, context), {})
+            del filaments.get_selected_preset_name
+            self.assertEqual(agent._compatible_spooler_ids(candidates, context), {})
 
     def write_profiles(self, temp, doc):
         data = Path(temp)
@@ -568,15 +621,20 @@ class SpoolsTests(unittest.TestCase):
             with self.subTest(nozzle=nozzle):
                 context = ("Creality Hi", nozzle)
                 self.assertEqual(
-                    spools.tray_id(profiles, 81, row(81, "", filament=41), context), ""
+                    spools.tray_preset(profiles, 81, row(81, "", filament=41), context),
+                    None,
                 )
                 self.assertEqual(
-                    spools.tray_id(profiles, 82, row(82, "", filament=43), context), ""
+                    spools.tray_preset(profiles, 82, row(82, "", filament=43), context),
+                    None,
                 )
         hi = ("Creality Hi", "0.4"), ("Creality Hi", "0.6")
         self.assertEqual(
-            [spools.tray_id(profiles, 82, row(82, "", filament=42), c) for c in hi],
-            ["SPR4", "SPR6"],
+            [spools.tray_preset(profiles, 82, row(82, "", filament=42), c) for c in hi],
+            [
+                ("_local/spooler/Hi Red 0.4", "SPR4"),
+                ("_local/spooler/Hi Red 0.6", "SPR6"),
+            ],
         )
 
     def test_colour_only_vetoes_a_clearly_different_spool(self):
@@ -675,7 +733,7 @@ class SpoolsTests(unittest.TestCase):
         target = device()
         with tempfile.TemporaryDirectory() as temp:
             storage = self.write_profiles(temp, doc)
-            ids = agent._spooler_ids(
+            candidates = agent._spooler_candidates(
                 target,
                 copy.deepcopy(view),
                 {target.id: target},
@@ -685,8 +743,10 @@ class SpoolsTests(unittest.TestCase):
         self.matched(view)
         self.assertEqual(slots(view)[1]["spool"]["id"], 1)
         self.assertEqual(slots(view)[2]["spool_state"], "colour")
-        self.assertEqual(ids, {(0, 0): "SPOR"})
-        trays = agent._ams(target, view, ids)["ams"][0]["tray"]
+        self.assertEqual(candidates, {(0, 0): ("_local/spooler/Orange", "SPOR")})
+        trays = agent._ams(target, view, {(0, 0): candidates[(0, 0)][1]})["ams"][0][
+            "tray"
+        ]
         self.assertEqual(trays[0]["tray_info_idx"], "SPOR")
         self.assertNotEqual(trays[1]["tray_info_idx"], "SPPU")
 

@@ -455,10 +455,10 @@ def _label_lookup(entry, model, nozzle):
     return found.pop() if len(found) == 1 else ""
 
 
-def tray_id(profiles, sid, row, context):
-    """The filament_id of Spooler's preset for this spool on the active "<model> <nozzle>" label, else ""."""
+def tray_preset(profiles, sid, row, context):
+    """The name and ID of Spooler's preset for this spool and printer label, if unique."""
     if not profiles or not context:
-        return ""
+        return None
     model, nozzle = context
     filament = row.get("filament_id")
     spools = profiles.get("spools") if isinstance(profiles.get("spools"), dict) else {}
@@ -471,6 +471,8 @@ def tray_id(profiles, sid, row, context):
                 profiles["ids"].get(name) if name.startswith(PRESET_PREFIX) else None
             )
             return (
-                value if isinstance(value, str) and PRESET_ID.fullmatch(value) else ""
+                (name, value)
+                if isinstance(value, str) and PRESET_ID.fullmatch(value)
+                else None
             )
-    return ""
+    return None

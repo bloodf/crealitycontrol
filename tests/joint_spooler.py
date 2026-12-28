@@ -175,12 +175,21 @@ class JointTest(unittest.TestCase):
             "printhost_port": "",
             "printer_model": "Creality K2 Pro",
             "nozzle_diameter": "0.4",
+            "inherits": TARGET,
         }
-        preset = types.SimpleNamespace(config_value=lambda key: cls.fields.get(key))
+        preset = types.SimpleNamespace(
+            name="My K2 Pro", is_system=False, config_value=cls.fields.get
+        )
+        cls.filaments = {}
+        printers = printer_presets("0.4", "0.6").printers
         orca.host.plugin = types.SimpleNamespace(storage=lambda: str(cls.storage))
         orca.host.app_info = lambda: {"language": "en"}
         orca.host.preset_bundle = lambda: types.SimpleNamespace(
-            current_printer_preset=lambda: preset
+            current_printer_preset=lambda: preset,
+            printers=printers,
+            filaments=types.SimpleNamespace(
+                find_preset=cls.filaments.get, get_selected_preset_name=lambda: ""
+            ),
         )
         orca.request_permissions = lambda **values: None
         orca.printer_agent = types.SimpleNamespace(
@@ -204,6 +213,7 @@ class JointTest(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def setUp(self):
+        self.filaments.clear()
         self.assertEqual(self.sp.PLUGIN_VERSION, SPOOLER_VERSION)
         self.assertEqual(Path(self.sp._orca_data_dir()), self.data)
         self.fake = FakeSpoolman()
@@ -338,13 +348,23 @@ class JointTest(unittest.TestCase):
         self.sp.publish_profiles(
             {(31, TARGET): name}, printers, {name + ".json": {"filament_id": fid}}
         )
+        loaded_name = "_local/spooler/" + name
+        self.filaments[loaded_name] = types.SimpleNamespace(
+            name=loaded_name,
+            is_compatible=True,
+            config_value={"compatible_printers": json.dumps(TARGET)}.get,
+        )
         agent = self.cc.agent
         devices = self.cc.control.Store(self.storage / "printers.json").devices
         device = devices[FIRST]
         context = agent._preset_context(device)
-        self.assertEqual(context, ("Creality K2 Pro", "0.4"))
+        self.assertEqual(context, ("Creality K2 Pro", "0.4", "My K2 Pro", TARGET))
         view = copy.deepcopy(self.view)
-        ids = agent._spooler_ids(device, view, devices, self.storage, context)
+        candidates = agent._spooler_candidates(
+            device, view, devices, self.storage, context
+        )
+        self.assertEqual(candidates, {(0, 0): (loaded_name, fid)})
+        ids = agent._compatible_spooler_ids(candidates, context)
         self.assertEqual(ids, {(0, 0): fid})
         trays = agent._ams(device, view, ids)["ams"][0]["tray"]
         self.assertEqual(
@@ -355,7 +375,7 @@ class JointTest(unittest.TestCase):
             agent._preset_context(devices[SECOND])
         )  # the preset points at the other printer
         self.assertEqual(
-            agent._spooler_ids(
+            agent._spooler_candidates(
                 device, copy.deepcopy(self.view), devices, self.storage, None
             ),
             {},
@@ -372,7 +392,7 @@ class JointTest(unittest.TestCase):
         )
         view = copy.deepcopy(self.view)
         self.assertEqual(
-            agent._spooler_ids(device, view, devices, self.storage, context), {}
+            agent._spooler_candidates(device, view, devices, self.storage, context), {}
         )
         trays = agent._ams(device, view)["ams"][0]["tray"]
         self.assertEqual(trays[0]["tray_info_idx"], "OFDSrzZ8")
@@ -390,6 +410,12 @@ class JointTest(unittest.TestCase):
             names[key] = f"Generic Matte Black {nozzle} @Creality K2 Pro"
             want[nozzle] = self.sp.spooler_filament_id(key)
             files[names[key] + ".json"] = {"filament_id": want[nozzle]}
+            name = "_local/spooler/" + names[key]
+            self.filaments[name] = types.SimpleNamespace(
+                name=name,
+                is_compatible=True,
+                config_value={"compatible_printers": json.dumps(key[1])}.get,
+            )
         self.assertNotEqual(want["0.4"], want["0.6"])
         self.sp.publish_profiles(names, printers, files)
         fields = dict(self.fields)
@@ -431,14 +457,43 @@ class JointTest(unittest.TestCase):
         self.assertEqual(on_ui(lambda: agent.connect_printer(params)), 0)
         self.assertEqual(delivered.get(timeout=5), want["0.4"])
         for old, new in (("0.4", "0.6"), ("0.6", "0.4")):
+
             def change(nozzle=new):
-                self.fields.update(nozzle_diameter=nozzle)
+                self.fields.update(
+                    nozzle_diameter=nozzle,
+                    inherits=targets["Creality K2 Pro " + nozzle],
+                )
                 return delivered.qsize()
 
             for _ in range(on_ui(change)):
                 delivered.get()  # delivered before the change
             agent._wake.set()  # the next 3 s poll, sooner
-            self.assertEqual(delivered.get(timeout=5), want[new], f"after {old} to {new}")
+            self.assertEqual(
+                delivered.get(timeout=5), want[new], f"after {old} to {new}"
+            )
+
+        def update_filaments(update, expected):
+            def change():
+                update()
+                return delivered.qsize()
+
+            for _ in range(on_ui(change)):
+                delivered.get()
+            agent._wake.set()
+            self.assertEqual(delivered.get(timeout=5), expected)
+
+        name = "_local/spooler/" + names[(31, TARGET)]
+        saved = self.filaments[name]
+        update_filaments(lambda: self.filaments.pop(name), "OFDSrzZ8")
+        other_root = types.SimpleNamespace(
+            name=name,
+            is_compatible=True,
+            config_value={
+                "compatible_printers": '"Creality K2 Pro HF (0.4 nozzle)"'
+            }.get,
+        )
+        update_filaments(lambda: self.filaments.update({name: other_root}), "OFDSrzZ8")
+        update_filaments(lambda: self.filaments.update({name: saved}), want["0.4"])
         self.assertEqual(self.fake.writes(), [])
 
     def test_fallback_unload_and_reload(self):

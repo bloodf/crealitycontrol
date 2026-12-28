@@ -16,9 +16,10 @@ except ModuleNotFoundError as exc:
 _api = getattr(orca, "printer_agent", None)
 
 
-def _preset_binding():
+def _preset_binding(preset=None):
     try:
-        preset = orca.host.preset_bundle().current_printer_preset()
+        if preset is None:
+            preset = orca.host.preset_bundle().current_printer_preset()
         selected = preset.config_value("printer_agent")
         if selected != AGENT_ID:
             return ("syncOther" if selected else "syncNone"), ""
@@ -196,41 +197,96 @@ def _tray(index, profile=None, color=""):
     return tray
 
 
+def _first_nozzle(preset):
+    nozzle = preset.config_value("nozzle_diameter")
+    return re.split(r"[,;]", str(nozzle or ""), maxsplit=1)[0].strip()
+
+
 def _preset_context(device):
-    """(printer model, first nozzle) of the active preset bound to this device, read on the host thread."""
-    state, endpoint = _preset_binding()
-    if state != "syncMatch" or endpoint not in (
-        device.host,
-        f"{device.host}:{device.port}",
-    ):
-        return None
+    """Model, nozzle, active preset and system root for Spooler, read on the UI thread."""
     try:
-        preset = orca.host.preset_bundle().current_printer_preset()
-        model = preset.config_value("printer_model")
-        nozzle = preset.config_value("nozzle_diameter")
+        bundle = orca.host.preset_bundle()
+        preset = bundle.current_printer_preset()
+        state, endpoint = _preset_binding(preset)
+        if state != "syncMatch" or endpoint not in (
+            device.host,
+            f"{device.host}:{device.port}",
+        ):
+            return None
+        root = bundle.printers.get_selected_preset() if preset.is_system else preset
+        if root is None or (preset.is_system and root.name != preset.name):
+            return None
+        seen = set()
+        while not root.is_system:
+            seen.add(root.name)
+            parent = root.config_value("inherits")
+            root = bundle.printers.find_preset(parent) if parent else None
+            if root is None or root.name in seen:
+                return None
+        nozzle = _first_nozzle(preset)
+        if not nozzle or nozzle != _first_nozzle(root):
+            return None
+        model = root.config_value("printer_model")
+        model = " ".join(model.split()) if isinstance(model, str) else ""
+        return (model, nozzle, preset.name, root.name) if model and root.name else None
     except (AttributeError, RuntimeError, TypeError, ValueError):
         return None
-    model = " ".join(model.split()) if isinstance(model, str) else ""
-    nozzle = re.split(r"[,;]", str(nozzle or ""))[0].strip()
-    return (model, nozzle) if model else None
 
 
-def _spooler_ids(device, view, devices, folder, context):
-    """{(module, slot): Spooler filament_id} for spools located exactly at a CFS position."""
+def _spooler_candidates(device, view, devices, folder, context):
+    """Spooler preset names and IDs for matched CFS slots, pending host validation."""
     try:
         source = spools.read_source()
         _, accepted = spools.match(view, device, devices, source)
         if not accepted or not context:
             return {}
         profiles = spools.read_profiles(folder, source.get("started"))
-        ids = {}
+        candidates = {}
         for place, (sid, row) in accepted.items():
-            value = spools.tray_id(profiles, sid, row, context)
+            value = spools.tray_preset(profiles, sid, row, context[:2])
             if value:
-                ids[place] = value
-        return ids
+                candidates[place] = value
+        return candidates
     except Exception:  # noqa: BLE001 - keep the Generic profile when Spooler data is unusable.
         return {}
+
+
+def _compatible_spooler_ids(candidates, context):
+    if not candidates or context is None:
+        return {}
+    _, _, _, root = context
+    # Spooler writes one root. The host serializes string lists with quotes and C-style escapes.
+    escaped = root.translate(
+        str.maketrans({'"': r"\"", "\\": r"\\", "\r": r"\r", "\n": r"\n"})
+    )
+    scopes = {f'"{escaped}"'}
+    if escaped == root and ";" not in root:
+        scopes.add(root)
+    try:
+        filaments = orca.host.preset_bundle().filaments
+        selected_name = filaments.get_selected_preset_name()
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return {}
+    ids = {}
+    for place, (name, value) in candidates.items():
+        try:
+            # AMS sync uses saved collection presets, even if the selected one has unsaved edits.
+            preset = (
+                filaments.get_selected_preset()
+                if selected_name == name
+                else filaments.find_preset(name)
+            )
+            if (
+                preset is not None
+                and preset.name == name
+                and preset.is_compatible
+                and not preset.config_value("inherits")
+                and preset.config_value("compatible_printers") in scopes
+            ):
+                ids[place] = value
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            continue
+    return ids
 
 
 def _ams(device, view, ids=None):
@@ -450,8 +506,8 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
         set_on_subscribe_failure_fn = _unused_callback
         set_server_callback = _unused_callback
 
-        def _emit(self, generation, name, *args, context=False):
-            # context: the preset context a CFS status was built from; False skips the check.
+        def _emit(self, generation, name, *args, context=False, candidates=None):
+            # A CFS status carries its sampled view until the UI checks the preset context.
             with self._lock:
                 queue = self._callbacks.get("queue")
 
@@ -474,7 +530,16 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
                                 return
                     fn = self._callbacks.get(name)
                     if fn is not None:
-                        fn(*args)
+                        if context is False:
+                            fn(*args)
+                        else:
+                            dev_id, view, storage = args
+                            ids = (
+                                _compatible_spooler_ids(candidates, context)
+                                if queue is not None
+                                else {}
+                            )
+                            fn(dev_id, _status(device, view, storage, ids))
 
             try:
                 if queue is None:
@@ -632,8 +697,9 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
                         storage = _storage_ready(device)
                         firmware = _firmware_version(device)
                     devices = self._devices()
-                    ids = _spooler_ids(device, view, devices, self._folder, context)
-                    status = _status(device, view, storage, ids)
+                    candidates = _spooler_candidates(
+                        device, view, devices, self._folder, context
+                    )
                 except _PROBE_ERRORS:
                     if connected is not False:
                         self._emit(
@@ -649,7 +715,15 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
                                 self._firmware = firmware
                         self._emit(generation, "connection", 0, dev_id, "")
                     connected = True
-                    self._emit(generation, "status", dev_id, status, context=context)
+                    self._emit(
+                        generation,
+                        "status",
+                        dev_id,
+                        view,
+                        storage,
+                        context=context,
+                        candidates=candidates,
+                    )
                 self._wake.wait(3)
 
         def _job_target(self, params):

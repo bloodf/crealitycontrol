@@ -723,7 +723,7 @@ class AgentTests(unittest.TestCase):
         with (
             patch.object(self.module, "_probe", return_value=self.view),
             patch.object(self.module, "_preset_context", side_effect=contexts),
-            patch.object(self.module, "_spooler_ids", side_effect=spooler_ids),
+            patch.object(self.module, "_spooler_candidates", side_effect=spooler_ids),
         ):
             self.assertEqual(self.connect(), 0)
             self.assertIn("print", updates.get(timeout=2))
@@ -744,6 +744,7 @@ class AgentTests(unittest.TestCase):
             "print_host": "http://10.8.0.1:7125",
             "printer_model": "Creality Hi",
             "nozzle_diameter": "0.4",
+            "inherits": "Creality Hi 0.4 nozzle",
             **values,
         }
         readers = []
@@ -752,9 +753,30 @@ class AgentTests(unittest.TestCase):
             readers.append(threading.current_thread())
             return fields.get(key)
 
-        preset = types.SimpleNamespace(config_value=read)
+        preset = types.SimpleNamespace(name="My Hi", is_system=False, config_value=read)
+        roots, filaments = {}, {}
+        for nozzle in ("0.4", "0.6"):
+            root = f"Creality Hi {nozzle} nozzle"
+            roots[root] = types.SimpleNamespace(
+                name=root,
+                is_system=True,
+                config_value={
+                    "printer_model": "Creality Hi",
+                    "nozzle_diameter": nozzle,
+                }.get,
+            )
+            name = f"_local/spooler/Hi {nozzle} PLA"
+            filaments[name] = types.SimpleNamespace(
+                name=name,
+                is_compatible=True,
+                config_value={"compatible_printers": json.dumps(root)}.get,
+            )
         self.orca.host.preset_bundle = lambda: types.SimpleNamespace(
-            current_printer_preset=lambda: preset
+            current_printer_preset=lambda: preset,
+            printers=types.SimpleNamespace(find_preset=roots.get),
+            filaments=types.SimpleNamespace(
+                find_preset=filaments.get, get_selected_preset_name=lambda: ""
+            ),
         )
         return fields, readers
 
@@ -765,8 +787,12 @@ class AgentTests(unittest.TestCase):
     @staticmethod
     def spooler_by_nozzle(device, view, devices, folder, context):
         # Spooler labels with the nozzle when it knows two Hi presets: "Creality Hi 0.4" and "Creality Hi 0.6".
-        ids = {("Creality Hi", "0.4"): "SPL0000000004", ("Creality Hi", "0.6"): "SPL0000000006"}
-        return {(0, 0): ids[context]} if context in ids else {}
+        if not context:
+            return {}
+        _, nozzle, _, _ = context
+        return {
+            (0, 0): (f"_local/spooler/Hi {nozzle} PLA", "SPL000000000" + nozzle[-1])
+        }
 
     def test_nozzle_change_without_reconnect_or_pushall_reaches_the_device_tab(self):
         # OrcaSlicer 2.5.4 changes the printer preset on its UI thread. For the same agent and address it calls
@@ -802,30 +828,34 @@ class AgentTests(unittest.TestCase):
             for _ in range(on_ui(run)):
                 delivered.get()  # delivered before the change
             self.agent._wake.set()  # the next 3 s poll, sooner
-            after = [delivered.get(timeout=5)]
-            if after[-1] != want[new["nozzle_diameter"]]:
-                self.agent._wake.set()
-                after.append(delivered.get(timeout=5))
-            return after
+            return delivered.get(timeout=5)
 
         want = {"0.4": "SPL0000000004", "0.6": "SPL0000000006"}
-        for case, values in (
-            ("system preset per nozzle", {}),
-            ("user copy of the 0.4 preset with its nozzle edited", {"inherits": "Creality Hi 0.4 nozzle"}),
+        for scenario, change_root in (
+            ("user copy per nozzle", True),
+            ("user copy with just the nozzle edited", False),
         ):
             with (
-                self.subTest(case),
+                self.subTest(scenario),
                 patch.object(self.module, "_probe", return_value=self.cfs_view()),
-                patch.object(self.module, "_spooler_ids", side_effect=self.spooler_by_nozzle),
+                patch.object(
+                    self.module,
+                    "_spooler_candidates",
+                    side_effect=self.spooler_by_nozzle,
+                ),
             ):
-                fields, readers = self.host_preset(**values)
+                fields, readers = self.host_preset()
                 try:
                     self.assertEqual(on_ui(self.connect), 0)
                     self.assertEqual(delivered.get(timeout=2), want["0.4"])
-                    for old, new in (("0.4", "0.6"), ("0.6", "0.4")):
-                        after = change({"nozzle_diameter": new})
-                        self.assertEqual(after[-1], want[new])
-                        self.assertNotIn(want[old], after, f"{old} preset after switching to {new}")
+                    for new in ("0.6", "0.4"):
+                        values = {"nozzle_diameter": new}
+                        if change_root:
+                            values["inherits"] = f"Creality Hi {new} nozzle"
+                        expected = (
+                            want[new] if change_root or new == "0.4" else "OFDSrzZ8"
+                        )
+                        self.assertEqual(change(values), expected)
                     self.assertEqual(connect.call_count, 1)
                     pushall.assert_not_called()
                     self.assertEqual({t.name for t in readers}, {ui.name})
@@ -854,7 +884,7 @@ class AgentTests(unittest.TestCase):
 
         with (
             patch.object(self.module, "_probe", return_value=self.cfs_view()),
-            patch.object(self.module, "_spooler_ids", side_effect=spooler_ids),
+            patch.object(self.module, "_spooler_candidates", side_effect=spooler_ids),
         ):
             self.assertEqual(self.connect(), 0)
             self.assertTrue(polled.acquire(timeout=2))
@@ -864,18 +894,14 @@ class AgentTests(unittest.TestCase):
                 self.agent._wake.set()
                 self.assertTrue(polled.acquire(timeout=2))
             # One callable per poll (connection, then four statuses): no queued preset reads pile up.
-            deadline = threading.Event()
-            while scheduled.qsize() < 5 and not deadline.wait(0.01):
-                pass
-            self.assertEqual(scheduled.qsize(), 5)
             self.assertEqual(len(readers), reads)  # nothing read off the UI thread
-            stalled = [scheduled.get() for _ in range(5)]
+            stalled = [scheduled.get(timeout=2) for _ in range(5)]
             for job in stalled:
                 job()
             self.assertEqual(delivered, [])  # all four were built for the 0.4 preset
             self.assertTrue(polled.acquire(timeout=2))
             scheduled.get(timeout=2)()
-            self.assertEqual(delivered, ["SPL0000000006"])
+            self.assertEqual(delivered, ["OFDSrzZ8"])
             # A status queued before unload or reconnection is dropped without reading the preset.
             self.agent._wake.set()
             late = scheduled.get(timeout=2)
@@ -883,7 +909,7 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(self.agent.disconnect_printer(), 0)
             reads = len(readers)
             late()
-            self.assertEqual((delivered, len(readers)), (["SPL0000000006"], reads))
+            self.assertEqual((delivered, len(readers)), (["OFDSrzZ8"], reads))
 
     def test_without_a_ui_queue_the_worker_never_reads_the_preset(self):
         fields, readers = self.host_preset()
@@ -895,14 +921,16 @@ class AgentTests(unittest.TestCase):
         )
         with (
             patch.object(self.module, "_probe", return_value=self.cfs_view()),
-            patch.object(self.module, "_spooler_ids", side_effect=self.spooler_by_nozzle),
+            patch.object(
+                self.module, "_spooler_candidates", side_effect=self.spooler_by_nozzle
+            ),
         ):
             self.assertEqual(self.connect(), 0)
-            self.assertEqual(updates.get(timeout=2), "SPL0000000004")
-            fields.update(nozzle_diameter="0.6")
+            self.assertEqual(updates.get(timeout=2), "OFDSrzZ8")
+            fields.update(nozzle_diameter="0.6", inherits="Creality Hi 0.6 nozzle")
             reads = len(readers)
             self.agent._wake.set()
-            self.assertEqual(updates.get(timeout=2), "SPL0000000004")  # unchanged until pushall
+            self.assertEqual(updates.get(timeout=2), "OFDSrzZ8")
             self.assertEqual(len(readers), reads)
             self.assertEqual(
                 self.agent.send_message_to_printer(
@@ -910,8 +938,7 @@ class AgentTests(unittest.TestCase):
                 ),
                 0,
             )
-            while (value := updates.get(timeout=2)) != "SPL0000000006":
-                self.assertEqual(value, "SPL0000000004")
+            self.assertEqual(updates.get(timeout=2), "OFDSrzZ8")
 
     def test_orca_automatic_lan_commands_use_only_status(self):
         updates = queue.Queue()
