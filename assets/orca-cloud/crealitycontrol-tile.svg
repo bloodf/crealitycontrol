@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Creality Control</title>
+  <defs>
+    <linearGradient id="gantry" x2=".82" y2="1">
+      <stop stop-color="#079b92"/>
+      <stop offset="1" stop-color="#045769"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="82" fill="url(#gantry)"/>
+  <g fill="none" stroke="white" stroke-width="25" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M105 294V139q0-26 26-26h250q26 0 26 26v155"/>
+    <path d="M105 188h102m98 0h102M207 169v48l49 45 49-45v-48z"/>
+    <path d="M171 304h170l64 68H107zM144 395v6m224-6v6"/>
+  </g>
+</svg>

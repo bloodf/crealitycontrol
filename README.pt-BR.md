@@ -1,0 +1,82 @@
+# Creality Control
+
+[English](README.md) · Português brasileiro
+
+Acompanhe a impressão no OrcaSlicer pela rede local, com Creality LAN ou Moonraker. Confira o trabalho, as temperaturas e, em firmwares Creality compatíveis, o CFS opcional.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/crealitycontrol-hero-dark-pt-BR.png">
+  <img src="assets/readme/crealitycontrol-hero-light-pt-BR.png" alt="Creality K1 Max e painel do Creality Control com dados simulados" width="100%">
+</picture>
+
+[Galeria](assets/orca-cloud) · [Cena editável do Blender](assets/source/k1max.blend)
+
+O projeto está disponível como código-fonte. A imagem é uma ilustração e o painel usa dados simulados. A instalação no OrcaSlicer e o funcionamento em impressora física ainda precisam de validação.
+
+## Como gerar e testar o plugin
+
+Use Python 3.12, Node.js 24, npm e Google Chrome. No diretório do repositório, execute os comandos abaixo. Defina `CHROME_PATH` se o Chrome estiver em outro local.
+
+```sh
+cd ui
+npm ci --ignore-scripts
+npm run build
+cd ..
+python3 scripts/build.py
+python3 -m unittest discover -s tests -v
+npm --prefix ui run test:page
+```
+
+Instale `dist/crealitycontrol_any.whl` a partir de um arquivo no gerenciador de plugins do OrcaSlicer e abra **Creality Control**. A soma de verificação fica em `dist/SHA256SUMS`. O pacote inclui a interface Vue e as licenças de terceiros. A execução usa a biblioteca padrão do Python e a API do OrcaSlicer.
+
+Os testes usam impressoras simuladas e um substituto local da interface do OrcaSlicer. Consulte o [roteiro de validação](docs/release.md).
+
+## Conexão
+
+1. Selecione **Adicionar impressora**. Para cadastrar outra máquina, abra **Configurações**. Informe um nome e o endereço IPv4 privado.
+2. Selecione **Creality LAN** para o WebSocket local do firmware original, na porta 9999 por padrão. Escolha **Moonraker** para uma instalação local já configurada, normalmente na porta 7125. Informe a chave de API se o servidor exigir.
+3. Selecione **Salvar impressora** e autorize a conexão local se o OrcaSlicer pedir. Em **Visão geral**, escolha uma impressora salva. O painel visível atualiza a cada cinco segundos. Se ocorrer erro, confira a conexão e use **Atualizar**.
+
+Em **Configurações**, edite ou remova a impressora e escolha o idioma da página. A interface abre em português quando o OrcaSlicer usa português.
+
+## Compatibilidade
+
+| Conexão | Dados disponíveis |
+|---|---|
+| Creality LAN | Estado, arquivo, progresso, temperaturas do bico, da mesa e da câmara, código de erro e informações do CFS quando fornecidas pelo firmware. |
+| Moonraker | Estado, arquivo, progresso e temperaturas do bico e da mesa pelo Klipper. |
+
+Há relatos públicos do protocolo local na K1 e na K1 Max. K1C, K1 SE, Ender-3 V3, Hi e K2 dependem dos mesmos campos de WebSocket. A compatibilidade física ainda não foi confirmada. Alguns firmwares usam um protocolo diferente. Os dados do CFS opcional dependem da conexão Creality LAN.
+
+Para usar **Capturar imagem**, configure a porta HTTP de uma câmera no mesmo endereço da impressora. A rota de imagem JPEG é `/?action=snapshot` na conexão nativa e `/webcam/?action=snapshot` no Moonraker. Alguns firmwares da família K1 usam a porta 8080.
+
+## Comandos e privacidade
+
+Pausa, retomada e cancelamento começam desativados para cada impressora. Em **Configurações**, marque **Permitir comandos de impressão** apenas quando puder conferir a máquina. Confira a impressora e o trabalho antes de confirmar. O plugin exige uma identificação de início da impressão, que alguns firmwares omitem. A confirmação expira em 20 segundos. A conexão nativa bloqueia a retomada quando há recuperação ou bloqueio do cartão SD.
+
+O plugin confere o trabalho novamente antes de enviar o comando, mas a impressão pode mudar durante a transmissão. Se a resposta for incerta, confira a impressora antes de tentar de novo. A página funciona de forma independente das funções nativas de dispositivo, impressão e envio. Não inicia trabalhos, envia arquivos, aquece, move eixos nem altera perfis.
+
+Os dados ficam em `printers.json` no armazenamento privado do plugin, com permissão `0600` em sistemas POSIX. A chave de API do Moonraker nunca volta à página nem vai para a câmera. HTTP e WebSocket locais trafegam sem criptografia. Use uma rede de confiança. O plugin só aceita endereços IPv4 privados cadastrados manualmente e não usa DNS, descoberta de dispositivos ou redirecionamentos.
+
+[Referências de protocolo e créditos](README.md#protocol-references)
+
+## 🧩 Mais plugins do bloodf
+
+| | Plugin | O que faz | |
+|:-:|---|---|---|
+| <img src="https://raw.githubusercontent.com/bloodf/orca_organizer/main/assets/orca-cloud/orca_organizer-tile.png" alt="Ícone do Organizer" width="40"> | 🧩 [Organizer](https://github.com/bloodf/orca_organizer) | Organize as peças pelo contorno real e encha a mesa com mais cópias. | [Instalar](https://cloud.orcaslicer.com/p/5bf381fd42d4) |
+| <img src="https://raw.githubusercontent.com/bloodf/embedder/main/assets/orca-cloud/embedder-tile.png" alt="Ícone do Embedder" width="40"> | 🧲 [Embedder](https://github.com/bloodf/embedder) | Bolsos para ímãs e NFC, com a pausa na camada certa. | [Instalar](https://cloud.orcaslicer.com/p/58222d4f9e52) |
+| <img src="https://raw.githubusercontent.com/bloodf/orca_print_calculator/main/assets/orca-cloud/orca_print_calculator-tile.png" alt="Ícone do Print Calculator" width="40"> | 💰 [Print Calculator](https://github.com/bloodf/orca_print_calculator) | Preço de cada mesa: filamento, energia, mão de obra, taxas e margem. | [Instalar](https://cloud.orcaslicer.com/p/521c07cf6de2) |
+| <img src="https://raw.githubusercontent.com/bloodf/spooler/main/assets/orca-cloud/spooler-tile.png" alt="Ícone do Spooler" width="40"> | 🧵 [Spooler](https://github.com/bloodf/spooler) | Seu estoque do Spoolman dentro do OrcaSlicer, com o que resta em cada bobina. | [Instalar](https://cloud.orcaslicer.com/p/50c35dcbd6f3) |
+| <img src="https://raw.githubusercontent.com/bloodf/kobracontrol/main/assets/orca-cloud/kobracontrol-tile.png" alt="Ícone do Kobra Control" width="40"> | 🟣 [Kobra Control](https://github.com/bloodf/kobracontrol) | Controle sua impressora Anycubic pelo OrcaSlicer, na rede local ou pela Anycubic Cloud. | [Instalar](https://cloud.orcaslicer.com/p/59c786285255) |
+| <img src="https://raw.githubusercontent.com/bloodf/u1control/main/assets/orca-cloud/u1control-tile.png" alt="Ícone do U1 Control" width="40"> | 🔵 [U1 Control](https://github.com/bloodf/u1control) | Controle a Snapmaker U1 pelo OrcaSlicer: cabeças, câmera, arquivos. | [Instalar](https://cloud.orcaslicer.com/p/55b8c347d443) |
+| <img src="https://raw.githubusercontent.com/bloodf/flashforgecontrol/main/assets/orca-cloud/flashforgecontrol-tile.png" alt="Ícone do Flashforge Control" width="40"> | 🟠 [Flashforge Control](https://github.com/bloodf/flashforgecontrol) | Acompanhe impressões, temperaturas e filamentos de uma Flashforge pela rede local. | [Código](https://github.com/bloodf/flashforgecontrol/tree/main) |
+| <img src="assets/orca-cloud/crealitycontrol-tile.png" alt="Ícone do Creality Control" width="40"> | 🟢 **Creality Control** · você está aqui | Acompanhe impressões na Creality e confira o CFS em firmwares compatíveis. | |
+
+Cada plugin funciona sozinho. Flashforge Control e Creality Control estão disponíveis como código-fonte.
+
+## Licença e autoria
+
+GPL-3.0-only. [Licença](LICENSE) e [créditos de terceiros](NOTICE.md).
+
+Ao redistribuir código, preserve os avisos exigidos pela licença. Identifique e date as alterações e forneça o código-fonte correspondente quando exigido. Isso também vale para adaptações com IA. Se a ideia inspirou um trabalho independente, agradeço o crédito “Inspirado no [Creality Control](https://github.com/bloodf/crealitycontrol), de bloodf”. O crédito por inspiração é voluntário. Veja [AGENTS.md](AGENTS.md).

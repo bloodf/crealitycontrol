@@ -1,0 +1,311 @@
+import json
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from crealitycontrol import PageBridge
+from crealitycontrol.control import MAX_CONFIG_BYTES, Control, Device, Fault, Store
+from crealitycontrol.protocol import Printer, moonraker_view, native_view
+
+
+class FakePrinter:
+    def __init__(self):
+        self.started = 420
+        self.state = 1
+        self.job = "jobs/gear.gcode"
+        self.calls = []
+
+    def sample(self, device, authorize=None, action=None):
+        data = native_view(
+            {
+                "state": self.state,
+                "printFileName": self.job,
+                "printStartTime": self.started,
+            }
+        )
+        if authorize:
+            authorize(data)
+            self.calls.append((device.id, action))
+        return data
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "printers.json"
+        self.store = Store(self.path)
+        self.printer = FakePrinter()
+        self.control = Control(self.store, self.printer)
+        self.saved = self.control.handle(
+            "save", {"label": "Workshop", "host": "192.168.2.100"}
+        )
+        self.id = self.saved["selected"]
+
+    def test_address_validation(self):
+        for host in (
+            "127.0.0.1",
+            "8.8.8.8",
+            "169.254.169.254",
+            "printer.lan",
+            "http://192.168.2.100",
+            "192.168.2.100:80",
+            "10.1.2.255",
+            "10.1.2.0",
+        ):
+            with self.subTest(host=host), self.assertRaises(Fault):
+                Device.create({"label": "A", "host": host})
+        self.assertEqual(
+            Device.create({"label": "A", "host": "172.16.12.7"}).port, 9999
+        )
+
+    def test_private_storage_and_config(self):
+        self.assertNotIn("192.168.2.100", repr(self.saved))
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        self.assertEqual(Store(self.path).selected, self.id)
+
+    def test_malformed_storage_preserves_original(self):
+        invalid = (
+            "{invalid",
+            '{"schema":1,"selected":"","devices":{}}',
+            '{"schema":true,"selected":"","devices":[]}',
+            '{"schema":1,"selected":[],"devices":[]}',
+            json.dumps(
+                {
+                    "schema": 1,
+                    "selected": self.id,
+                    "devices": [
+                        {
+                            "id": self.id,
+                            "label": "Printer",
+                            "host": "192.168.2.100",
+                            "enabled": 1,
+                        }
+                    ],
+                }
+            ),
+            '{"schema":1,"selected":"","devices":[]}'.ljust(MAX_CONFIG_BYTES + 1),
+        )
+        for data in invalid:
+            with self.subTest(data=data[:90]):
+                self.path.write_text(data, encoding="utf-8")
+                with self.assertRaisesRegex(Fault, "^storage$"):
+                    Store(self.path)
+                self.assertEqual(self.path.read_text(), data)
+
+    def prepare(self, action="pause"):
+        self.control.handle("controls", {"device": self.id, "enabled": True})
+        return self.control.handle("prepare", {"device": self.id, "action": action})
+
+    def test_command_off_and_single_use(self):
+        args = {"device": self.id, "action": "pause"}
+        with self.assertRaises(Fault):
+            self.control.handle("prepare", args)
+        ticket = self.prepare()["token"]
+        self.control.handle("run", {"device": self.id, "token": ticket})
+        with self.assertRaises(Fault):
+            self.control.handle("run", {"device": self.id, "token": ticket})
+        self.assertEqual(self.printer.calls, [(self.id, "pause")])
+
+    def test_revocation_during_final_read(self):
+        replies = []
+        bridge = PageBridge(replies.append, self.control)
+        token = self.prepare()["token"]
+        sample = self.printer.sample
+
+        def revoke(*args):
+            bridge.receive({"id": 10, "type": "dismiss"})
+            return sample(*args)
+
+        with (
+            patch.object(self.printer, "sample", side_effect=revoke),
+            bridge.busy,
+            self.assertRaisesRegex(Fault, "confirmation"),
+        ):
+            self.control.handle("run", {"device": self.id, "token": token})
+        self.assertEqual(replies[-1]["error"], "busy")
+        self.assertFalse(self.printer.calls)
+
+    def test_expired_confirmation_never_dispatches(self):
+        self.control.clock = lambda: 10
+        token = self.prepare()["token"]
+        self.control.clock = lambda: 30
+        with self.assertRaisesRegex(Fault, "confirmation"):
+            self.control.handle("run", {"device": self.id, "token": token})
+        self.assertFalse(self.printer.calls)
+
+    def test_same_filename_new_job_rejected(self):
+        self.printer.started = 2**53
+        ticket = self.prepare()["token"]
+        self.printer.started += 1
+        with self.assertRaises(Fault):
+            self.control.handle("run", {"device": self.id, "token": ticket})
+        self.assertEqual(self.printer.calls, [])
+
+    def test_switch_clears_confirmation(self):
+        ticket = self.prepare()["token"]
+        self.control.handle("save", {"label": "Second", "host": "192.168.2.101"})
+        self.control.handle("select", {"device": self.id})
+        with self.assertRaises(Fault):
+            self.control.handle("run", {"device": self.id, "token": ticket})
+        self.assertEqual(self.printer.calls, [])
+
+    def test_cancel_rejects_job_state_changes(self):
+        for before, after in ((1, 5), (5, 1)):
+            with self.subTest(before=before, after=after):
+                self.printer.state = before
+                ticket = self.prepare("cancel")["token"]
+                self.printer.state = after
+                with self.assertRaisesRegex(Fault, "^job_changed$"):
+                    self.control.handle("run", {"device": self.id, "token": ticket})
+                self.assertEqual(self.printer.calls, [])
+
+    def test_native_job_and_cfs_formats(self):
+        sample = native_view(
+            {
+                "state": 5,
+                "printProgress": "49",
+                "printFileName": "/data/part.gcode",
+                "printStartTime": "1500",
+                "repoPlrStatus": 1,
+                "boxsInfo": {
+                    "materialBoxs": [
+                        {
+                            "type": 0,
+                            "id": 0,
+                            "humidity": 31,
+                            "materials": [
+                                {"id": 2, "type": "PETG", "color": "#00BBCCFF"}
+                            ],
+                        }
+                    ]
+                },
+            }
+        )
+        self.assertEqual(sample["state"], "paused")
+        self.assertEqual(sample["job"], "part.gcode")
+        self.assertEqual(sample["progress"], 49)
+        self.assertEqual(sample["actions"], ["cancel"])
+        self.assertEqual(sample["boxes"][0]["slots"][0]["type"], "PETG")
+        self.assertNotIn("/data", repr(sample["job"]))
+        self.assertNotIn("run", repr(native_view({"state": 1})))
+
+    def test_moonraker_uses_total_duration_for_job_identity(self):
+        result = {
+            "eventtime": 120,
+            "status": {
+                "print_stats": {
+                    "state": "paused",
+                    "filename": "folder/part.gcode",
+                    "total_duration": 43,
+                },
+                "virtual_sdcard": {"progress": 0.49},
+                "extruder": {"temperature": 205, "target": 210},
+            },
+        }
+        sample = moonraker_view(result)
+        self.assertEqual(sample["job_id"], ("folder/part.gcode", 77.0, 120.0, 43.0))
+        self.assertEqual(sample["progress"], 49)
+        self.assertEqual(sample["temps"]["nozzle"], [205, 210])
+
+    def test_moonraker_confirmation_requires_fresh_same_job(self):
+        saved = self.control.handle(
+            "save",
+            {"label": "Moonraker", "host": "192.168.2.101", "protocol": "moonraker"},
+        )
+        self.id = saved["selected"]
+        self.control.printer = Printer()
+
+        def report(tick, start):
+            return json.dumps(
+                {
+                    "result": {
+                        "eventtime": tick,
+                        "status": {
+                            "print_stats": {
+                                "state": "printing",
+                                "filename": "folder/part.gcode",
+                                "total_duration": tick - start,
+                            }
+                        },
+                    }
+                }
+            ).encode()
+
+        first = report(104.125, 100.03125)
+        for current in (
+            first,
+            report(103.125, 100.03125),
+            report(106.875, 104.75),
+            report(106.875, 100.031250001),
+        ):
+            with patch(
+                "crealitycontrol.protocol.http_request", side_effect=[first, current]
+            ) as request:
+                token = self.prepare()["token"]
+                with self.assertRaisesRegex(Fault, "^job_changed$"):
+                    self.control.handle("run", {"device": self.id, "token": token})
+                self.assertEqual(request.call_count, 2)
+        second = report(106.875, 100.03125)
+        with patch(
+            "crealitycontrol.protocol.http_request",
+            side_effect=[first, second, b'{"result":"ok"}'],
+        ) as request:
+            token = self.prepare()["token"]
+            self.control.handle("run", {"device": self.id, "token": token})
+            self.assertEqual(request.call_count, 3)
+            self.assertEqual(request.call_args.args[2], "/printer/print/pause")
+            self.assertEqual(request.call_args.kwargs["method"], "POST")
+
+    def test_malformed_job_telemetry_disables_commands(self):
+        for name, start in (
+            (42, 1),
+            ("bad\x00.gcode", 1),
+            ("folder/", 1),
+            ("part.gcode", True),
+            ("part.gcode", float("nan")),
+            ("part.gcode", 17.25),
+        ):
+            with self.subTest(name=name, start=start):
+                sample = native_view(
+                    {"state": 1, "printFileName": name, "printStartTime": start}
+                )
+                self.assertIsNone(sample["job_id"])
+                self.assertEqual(sample["actions"], [])
+        for elapsed in (-1, 0, 100, 101, "nan", True):
+            with self.subTest(elapsed=elapsed):
+                sample = moonraker_view(
+                    {
+                        "eventtime": 100,
+                        "status": {
+                            "print_stats": {
+                                "state": "printing",
+                                "filename": "part.gcode",
+                                "total_duration": elapsed,
+                            }
+                        },
+                    }
+                )
+                self.assertIsNone(sample["job_id"])
+                self.assertEqual(sample["actions"], [])
+
+    def test_native_resume_guard_formats(self):
+        status = {"state": 5, "printFileName": "part.gcode", "printStartTime": 1500}
+        for blocked in (True, 1, 1.0, "1", " true ", "invalid", {}):
+            with self.subTest(blocked=blocked):
+                self.assertEqual(
+                    native_view({**status, "sdCardResumeBlocked": blocked})["actions"],
+                    ["cancel"],
+                )
+        for clear in (None, False, 0, "0", "false"):
+            with self.subTest(clear=clear):
+                self.assertEqual(
+                    native_view({**status, "sdCardResumeBlocked": clear})["actions"],
+                    ["resume", "cancel"],
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

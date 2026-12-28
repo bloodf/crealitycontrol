@@ -1,0 +1,6 @@
+.DS_Store
+__pycache__/
+dist/
+node_modules/
+*.pyc
+.ruff_cache/

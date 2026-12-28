@@ -1,0 +1,371 @@
+"""Private configuration and the one-use confirmation lifecycle."""
+
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import tempfile
+import time
+from dataclasses import asdict, dataclass, replace
+from threading import Event
+
+from .protocol import Fault, Printer, label
+
+LAN = tuple(
+    map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+)
+MAX_DEVICES = 24
+MAX_CONFIG_BYTES = 64 * 1024
+CONFIRM_SECONDS = 20
+DEFAULT_PORTS = {"native": 9999, "moonraker": 7125}
+
+
+def port_of(value, default):
+    if value in (None, ""):
+        return default
+    if type(value) not in (int, str) or not re.fullmatch("[0-9]{1,5}", str(value)):
+        raise Fault("invalid_port")
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise Fault("invalid_port")
+    return port
+
+
+@dataclass(frozen=True)
+class Device:
+    id: str
+    label: str
+    host: str
+    protocol: str
+    port: int
+    api_key: str
+    camera_port: int
+    enabled: bool
+
+    @classmethod
+    def create(cls, args, prior=None):
+        name = label(args.get("label"), 60)
+        protocol = args.get("protocol", "native")
+        if not name or not isinstance(protocol, str) or protocol not in DEFAULT_PORTS:
+            raise Fault("invalid_printer")
+        host = args.get("host", "")
+        if not host and prior:
+            host = prior.host
+        if not isinstance(host, str):
+            raise Fault("invalid_address")
+        try:
+            addr = ipaddress.IPv4Address(host.strip())
+        except ValueError as exc:
+            raise Fault("invalid_address") from exc
+        if not any(addr in block for block in LAN) or addr.packed[-1] in (0, 255):
+            raise Fault("invalid_address")
+        port = port_of(args.get("port"), DEFAULT_PORTS[protocol])
+        camera_port = port_of(args.get("camera_port") or None, 0)
+        same_endpoint = prior and (prior.host, prior.protocol, prior.port) == (
+            str(addr),
+            protocol,
+            port,
+        )
+        api_key = args.get("api_key", "")
+        if not isinstance(api_key, str) or not re.fullmatch(
+            r"[\x21-\x7e]{0,256}", api_key
+        ):
+            raise Fault("invalid_key")
+        if same_endpoint and not api_key and args.get("clear_key") is not True:
+            api_key = prior.api_key
+        if protocol == "native":
+            api_key = ""
+        # Editing a target or replacing its credentials always resets command permission.
+        enabled = bool(same_endpoint and prior.enabled and prior.api_key == api_key)
+        return cls(
+            prior.id if prior else secrets.token_hex(16),
+            name,
+            str(addr),
+            protocol,
+            port,
+            api_key,
+            camera_port,
+            enabled,
+        )
+
+    def public(self):
+        return {
+            "id": self.id,
+            "label": self.label,
+            "protocol": self.protocol,
+            "port": self.port,
+            "camera_port": self.camera_port,
+            "has_key": bool(self.api_key),
+            "enabled": self.enabled,
+        }
+
+    def ask_access(self):
+        # OrcaSlicer prompts for a new numeric destination on the UI thread at this audited call.
+        socket.getaddrinfo(
+            self.host,
+            self.port,
+            socket.AF_INET,
+            socket.SOCK_STREAM,
+            0,
+            socket.AI_NUMERICHOST,
+        )
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        self.devices = {}
+        self.selected = ""
+        if path is None:
+            return
+        try:
+            with path.open("rb") as stream:
+                data = stream.read(MAX_CONFIG_BYTES + 1)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise Fault("storage") from exc
+        try:
+            if len(data) > MAX_CONFIG_BYTES:
+                raise ValueError()
+            data = json.loads(data)
+            records = data["devices"]
+            if (
+                type(data.get("schema")) is not int
+                or data["schema"] != 1
+                or not isinstance(records, list)
+                or len(records) > MAX_DEVICES
+            ):
+                raise ValueError()
+            for record in records:
+                entry = Device.create(record)
+                if any(
+                    d.label.casefold() == entry.label.casefold()
+                    or (d.host, d.protocol, d.port)
+                    == (entry.host, entry.protocol, entry.port)
+                    for d in self.devices.values()
+                ):
+                    raise ValueError("Duplicate printer")
+                key = record["id"]
+                if (
+                    not isinstance(key, str)
+                    or not re.fullmatch("[0-9a-f]{32}", key)
+                    or key in self.devices
+                ):
+                    raise ValueError()
+                if type(record.get("enabled", False)) is not bool:
+                    raise ValueError()
+                self.devices[key] = replace(
+                    entry, id=key, enabled=record.get("enabled") is True
+                )
+            self.selected = data["selected"]
+            if not isinstance(self.selected, str) or (
+                self.selected not in self.devices
+                if self.devices
+                else bool(self.selected)
+            ):
+                raise ValueError()
+        except (
+            AttributeError,
+            Fault,
+            KeyError,
+            RecursionError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            raise Fault("storage") from exc
+
+    def save(self, devices, selected):
+        if self.path is None:
+            raise Fault("storage")
+        temp_path = None
+        try:
+            fd, temp_path = tempfile.mkstemp(prefix=".printers-", dir=self.path.parent)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(
+                    {
+                        "schema": 1,
+                        "devices": [asdict(device) for device in devices.values()],
+                        "selected": selected,
+                    },
+                    stream,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp_path, self.path)
+            temp_path = None
+        except OSError as exc:
+            raise Fault("storage") from exc
+        finally:
+            if temp_path is not None:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
+        self.devices, self.selected = devices, selected
+
+    def public(self):
+        return {
+            "printers": [device.public() for device in self.devices.values()],
+            "selected": self.selected,
+        }
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    token: str
+    device: Device
+    job: tuple
+    state: str
+    action: str
+    expires: float
+
+
+class Control:
+    """One serialized page operation at a time. Confirmation state stays in memory."""
+
+    def __init__(self, store, printer=None, clock=time.monotonic):
+        self.store = store
+        self.printer = printer if printer is not None else Printer()
+        self.clock = clock
+        self.confirmation = None
+        self.closed = Event()
+        self.revoked = Event()
+
+    def _device(self, args):
+        key = args.get("device")
+        if not isinstance(key, str) or key not in self.store.devices:
+            raise Fault("select_printer")
+        return self.store.devices[key]
+
+    def _selected(self, args):
+        device = self._device(args)
+        if device.id != self.store.selected:
+            raise Fault("target_changed")
+        return device
+
+    def _save(self, args):
+        existing = self.store.devices
+        prior = self._device(args) if args.get("device") else None
+        device = Device.create(args, prior)
+        if len(existing) >= MAX_DEVICES and not prior:
+            raise Fault("too_many")
+        for other in existing.values():
+            if other.id != device.id and (
+                device.label.casefold() == other.label.casefold()
+                or (device.host, device.protocol, device.port)
+                == (other.host, other.protocol, other.port)
+            ):
+                raise Fault("duplicate_printer")
+        self.store.save({**existing, device.id: device}, device.id)
+
+    def handle(self, kind, args):
+        if self.closed.is_set():
+            raise Fault("closed")
+        if kind == "config":
+            return self.store.public()
+        if kind in ("select", "remove", "save", "controls", "dismiss"):
+            self.confirmation = None
+            if kind == "dismiss":
+                return {}
+            if kind == "save":
+                self._save(args)
+                return self.store.public()
+            device = self._device(args)
+            devices = self.store.devices.copy()
+            selected = self.store.selected
+            if kind == "select":
+                selected = device.id
+            elif kind == "remove":
+                del devices[device.id]
+                if device.id == selected:
+                    selected = next(iter(devices), "")
+            else:
+                if device.id != selected:
+                    raise Fault("target_changed")
+                devices[device.id] = replace(
+                    device, enabled=args.get("enabled") is True
+                )
+            self.store.save(devices, selected)
+            return self.store.public()
+
+        device = self._selected(args)
+        if kind == "status":
+            view = self.printer.sample(device)
+            return {
+                key: value
+                for key, value in view.items()
+                if key != "job_id" and (key != "actions" or device.enabled)
+            }
+        if kind == "camera":
+            return {"jpeg": self.printer.camera(device)}
+        if kind == "prepare":
+            self.confirmation = None
+            action = args.get("action")
+            if not device.enabled:
+                raise Fault("controls_off")
+            view = self.printer.sample(device)
+            if self.closed.is_set() or self.revoked.is_set():
+                raise Fault("confirmation")
+            if action not in view["actions"] or view["job_id"] is None:
+                raise Fault("job_changed")
+            receipt = Confirmation(
+                secrets.token_hex(24),
+                device,
+                view["job_id"],
+                view["state"],
+                action,
+                self.clock() + CONFIRM_SECONDS,
+            )
+            self.confirmation = receipt
+            return {
+                "token": receipt.token,
+                "label": device.label,
+                "job": view["job"],
+                "action": action,
+            }
+        if kind == "run":
+            receipt, self.confirmation = self.confirmation, None
+            token = args.get("token")
+            if (
+                not device.enabled
+                or not receipt
+                or receipt.device != device
+                or not isinstance(token, str)
+                or token != receipt.token
+            ):
+                raise Fault("confirmation")
+            if self.clock() >= receipt.expires:
+                raise Fault("confirmation")
+
+            def authorize(view):
+                if (
+                    self.closed.is_set()
+                    or self.revoked.is_set()
+                    or self.clock() >= receipt.expires
+                ):
+                    raise Fault("confirmation")
+                job = view["job_id"]
+                if (
+                    job is None
+                    or job[:2] != receipt.job[:2]
+                    or view["state"] != receipt.state
+                    or receipt.action not in view["actions"]
+                ):
+                    raise Fault("job_changed")
+                if device.protocol == "moonraker":
+                    _, _, eventtime, duration = job
+                    _, _, prepared_at, prepared_duration = receipt.job
+                    # A replacement cannot already have been running at preparation.
+                    if eventtime <= prepared_at or duration <= max(
+                        prepared_duration, eventtime - prepared_at
+                    ):
+                        raise Fault("job_changed")
+
+            self.printer.sample(device, authorize, receipt.action)
+            return {}
+        raise Fault("unknown_request")
