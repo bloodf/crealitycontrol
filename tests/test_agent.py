@@ -785,13 +785,13 @@ class AgentTests(unittest.TestCase):
         return {**self.view, "boxes": [{"id": 0, "slots": [slot]}]}
 
     @staticmethod
-    def spooler_by_nozzle(device, view, devices, folder, context):
+    def spooler_by_nozzle(device, view, devices, folder, context, *, cached_only=False):
         # Spooler labels with the nozzle when it knows two Hi presets: "Creality Hi 0.4" and "Creality Hi 0.6".
         if not context:
             return {}
         _, nozzle, _, _ = context
         return {
-            (0, 0): (f"_local/spooler/Hi {nozzle} PLA", "SPL000000000" + nozzle[-1])
+            (0, 0): (f"_local/spooler/Hi {nozzle} PLA", "SPL000000000" + nozzle[-1], 1)
         }
 
     def test_nozzle_change_without_reconnect_or_pushall_reaches_the_device_tab(self):
@@ -878,9 +878,10 @@ class AgentTests(unittest.TestCase):
         )
         polled = threading.Semaphore(0)
 
-        def spooler_ids(*args):
-            polled.release()
-            return self.spooler_by_nozzle(*args)
+        def spooler_ids(*args, cached_only=False):
+            if not cached_only:
+                polled.release()
+            return self.spooler_by_nozzle(*args, cached_only=cached_only)
 
         with (
             patch.object(self.module, "_probe", return_value=self.cfs_view()),
@@ -910,6 +911,123 @@ class AgentTests(unittest.TestCase):
             reads = len(readers)
             late()
             self.assertEqual((delivered, len(readers)), (["OFDSrzZ8"], reads))
+
+    def test_held_status_revalidates_spool_and_profile_id_per_slot(self):
+        from test_spools import hi_view, row, source
+
+        spools = self.module.spools
+        peer = spools._mesh.Mesh("spooler", "Spooler", "0.48.5")
+        self.addCleanup(peer.leave)
+
+        def stock(sid):
+            return {
+                "spool_source": source(
+                    [
+                        row(8, "Bench S1", colour="3DDF57"),
+                        row(sid, "Bench S2", colour="FFFFFF"),
+                    ]
+                )
+            }
+
+        peer.join(caps=stock(9))
+        _, readers = self.host_preset()
+        bundle = self.orca.host.preset_bundle()
+        self.orca.host.preset_bundle = lambda: bundle
+        names = {sid: f"_local/spooler/Hi roll {sid}" for sid in (8, 9, 10)}
+        filaments = {
+            name: types.SimpleNamespace(
+                name=name,
+                is_compatible=True,
+                config_value={"compatible_printers": '"Creality Hi 0.4 nozzle"'}.get,
+            )
+            for name in names.values()
+        }
+        bundle.filaments.find_preset = filaments.get
+        ids = {name: f"SPL{sid:010d}" for sid, name in names.items()}
+        self.agent._folder = (
+            self.folder / "orca_plugins" / "plugin_data" / "crealitycontrol"
+        )
+        self.agent._folder.mkdir(parents=True)
+        (self.agent._folder / "printers.json").write_bytes(
+            (self.folder / "printers.json").read_bytes()
+        )
+        (self.folder / "system").mkdir()
+        profiles = self.folder / "spooler" / "profiles.json"
+        profiles.parent.mkdir()
+
+        def publish():
+            staged = profiles.with_suffix(".new")
+            staged.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "updated": int(peer.started),
+                        "filaments": {},
+                        "spools": {
+                            str(sid): {"Creality Hi 0.4": name}
+                            for sid, name in names.items()
+                        },
+                        "ids": ids,
+                    }
+                )
+            )
+            staged.replace(profiles)
+
+        publish()
+        scheduled = queue.Queue()
+        delivered = []
+        self.agent.set_queue_on_main_fn(scheduled.put)
+        self.agent.set_on_local_message_fn(
+            lambda dev_id, raw: delivered.append(
+                [
+                    tray["tray_info_idx"]
+                    for tray in json.loads(raw)["print"]["ams"]["ams"][0]["tray"][:2]
+                ]
+            )
+        )
+
+        def held():
+            self.agent._wake.set()
+            return scheduled.get(timeout=2)
+
+        def open_on_worker(*args, **kwargs):
+            self.assertIsNot(threading.current_thread(), threading.main_thread())
+            return open(*args, **kwargs)
+
+        unchanged = ids[names[8]]
+        generic = "OFDSrzZ8"
+        with patch.object(self.module, "_probe", side_effect=lambda _: hi_view()):
+            self.assertEqual(self.connect(), 0)
+            scheduled.get(timeout=2)()  # connection
+            scheduled.get(timeout=2)()
+            self.assertEqual(delivered, [[unchanged, ids[names[9]]]])
+
+            late = held()
+            peer.update(caps=stock(10))
+            late()
+            self.assertEqual(delivered[-1], [unchanged, generic])
+            scheduled.get(timeout=2)()  # the stale slot wakes the worker
+            self.assertEqual(delivered[-1], [unchanged, ids[names[10]]])
+
+            late = held()
+            ids[names[10]] = "SPLABCDE12345"
+            publish()
+            self.assertIsNotNone(spools.read_profiles(self.agent._folder, peer.started))
+            late()
+            self.assertEqual(delivered[-1], [unchanged, generic])
+            scheduled.get(timeout=2)()
+            self.assertEqual(delivered[-1], [unchanged, "SPLABCDE12345"])
+
+            late = held()
+            ids[names[10]] = "SPLABCDE54321"
+            publish()
+            before = len(delivered)
+            with patch.object(spools, "open", side_effect=open_on_worker, create=True):
+                late()
+                self.assertEqual(len(delivered), before)
+                scheduled.get(timeout=2)()
+            self.assertEqual(delivered[before:], [[unchanged, "SPLABCDE54321"]])
+            self.assertEqual(set(readers), {threading.current_thread()})
 
     def test_without_a_ui_queue_the_worker_never_reads_the_preset(self):
         fields, readers = self.host_preset()

@@ -62,6 +62,8 @@ Otherwise the Generic profile stays. This covers a user copy of a 0.4 mm preset 
 
 OrcaSlicer can switch printer presets without reconnecting the Device tab or asking for `pushall`. Creality Control checks the active printer and the filament collection on the UI thread as it delivers status. It drops a status queued for a previous preset, root or nozzle and refreshes it for the active one. OrcaSlicer builds without the UI queue or preset collection API deliver status with Generic profiles. The public preset API exposes names and compatibility. The filament ID itself comes from `profiles.json`. Creality Control never reads Spooler’s settings and never edits presets or Keep Slots Synced.
 
+If the spool or preset ID for a CFS position changes while a status waits in the UI queue, that slot uses Generic until the next status. Other valid slots keep their presets. If the profile file has changed and the worker has yet to read it, the agent holds back the queued status and refreshes it immediately on the worker.
+
 ## Hardware limits
 
 This feature was tested with simulated printers, published CFS samples and the real Spooler plugin. It has not been tested on a Creality printer. Positions follow the unit and slot numbers the printer reports. Creality Hi on Moonraker reports only PLA and PETG material codes, so other materials stay unconfirmed. Check the spool on the printer before slicing.

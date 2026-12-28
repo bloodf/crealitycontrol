@@ -363,7 +363,7 @@ class JointTest(unittest.TestCase):
         candidates = agent._spooler_candidates(
             device, view, devices, self.storage, context
         )
-        self.assertEqual(candidates, {(0, 0): (loaded_name, fid)})
+        self.assertEqual(candidates, {(0, 0): (loaded_name, fid, 11)})
         ids = agent._compatible_spooler_ids(candidates, context)
         self.assertEqual(ids, {(0, 0): fid})
         trays = agent._ams(device, view, ids)["ams"][0]["tray"]

@@ -552,8 +552,8 @@ class SpoolsTests(unittest.TestCase):
         context = ("Creality Hi", "0.6", "Workshop", 'Creality Hi "HF" (0.6 nozzle)')
         name = "_local/spooler/PLA"
         candidates = {
-            (0, 0): (name, "SPPLA"),
-            (0, 1): ("_local/spooler/PETG", "SPPETG"),
+            (0, 0): (name, "SPPLA", 1),
+            (0, 1): ("_local/spooler/PETG", "SPPETG", 2),
         }
         saved = SimpleNamespace(
             name=name,
@@ -743,7 +743,7 @@ class SpoolsTests(unittest.TestCase):
         self.matched(view)
         self.assertEqual(slots(view)[1]["spool"]["id"], 1)
         self.assertEqual(slots(view)[2]["spool_state"], "colour")
-        self.assertEqual(candidates, {(0, 0): ("_local/spooler/Orange", "SPOR")})
+        self.assertEqual(candidates, {(0, 0): ("_local/spooler/Orange", "SPOR", 1)})
         trays = agent._ams(target, view, {(0, 0): candidates[(0, 0)][1]})["ams"][0][
             "tray"
         ]

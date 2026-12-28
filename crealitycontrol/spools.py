@@ -50,12 +50,13 @@ FIRST_SOURCE = (0, 39, 17)  # the first Spooler release publishing "spool_source
 FAMILY = {"native": "creality-lan", "moonraker": "creality-moonraker"}
 PROFILES_FILE = ("spooler", "profiles.json")
 PROFILES_MAX = 2 * 1024 * 1024
+PROFILES_PENDING = object()
 PRESET_PREFIX = "_local/spooler/"
 PRESET_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
 
 _lock = threading.Lock()
 _state = {"mesh": None, "users": 0}
-_profiles_cache = {}
+_profiles_cache = (None, None)
 
 
 def location_key(text):
@@ -341,7 +342,7 @@ def _public(sid, row):
     }
 
 
-def match(view, device, devices, source):
+def match(view, device, devices, source, *, annotate=True):
     """Mark each CFS slot of a status view with its Spoolman spool or the reason none is shown.
 
     Returns (summary for the page, {(module, slot): (spool id, row)} accepted)."""
@@ -397,16 +398,19 @@ def match(view, device, devices, source):
             elif _colour_far(slot.get("color"), row):
                 problem = "colour"
             else:
-                slot["spool"] = _public(sid, row)
+                if annotate:
+                    slot["spool"] = _public(sid, row)
                 accepted[(box["id"], slot["id"])] = (sid, row)
                 continue
-            slot["spool_state"] = problem
+            if annotate:
+                slot["spool_state"] = problem
     summary["unplaced"] = sum(len(found) for found in places.values())
     return summary, accepted
 
 
-def read_profiles(storage, started):
-    """Spooler's profiles.json v1 when written during the running Spooler session, else None."""
+def read_profiles(storage, started, *, cached_only=False):
+    """Read the current session's profiles, or return PROFILES_PENDING on a cache miss in the UI."""
+    global _profiles_cache
     root = _mesh.data_root(str(storage)) if storage else ""
     if not root or started is None:
         return None
@@ -415,14 +419,23 @@ def read_profiles(storage, started):
         info = os.stat(path)
         if info.st_size > PROFILES_MAX:
             return None
-        stamp = (path, info.st_mtime_ns, info.st_size)
-        if _profiles_cache.get("stamp") != stamp:
+    except OSError:
+        return None
+    stamp = (
+        path, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+    )
+    cached_stamp, doc = _profiles_cache
+    if cached_stamp != stamp:
+        if cached_only:
+            return PROFILES_PENDING
+        try:
             with open(path, "rb") as stream:
                 doc = json.loads(stream.read(PROFILES_MAX + 1))
-            _profiles_cache.update(stamp=stamp, doc=doc)
-        doc = _profiles_cache["doc"]
-    except (OSError, ValueError, RecursionError):
-        return None
+        except OSError:
+            return None
+        except (ValueError, RecursionError):
+            doc = None
+        _profiles_cache = (stamp, doc)
     updated = _num(doc.get("updated")) if isinstance(doc, dict) else None
     if (
         not isinstance(doc, dict)

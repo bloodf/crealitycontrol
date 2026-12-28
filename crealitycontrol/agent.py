@@ -233,19 +233,25 @@ def _preset_context(device):
         return None
 
 
-def _spooler_candidates(device, view, devices, folder, context):
-    """Spooler preset names and IDs for matched CFS slots, pending host validation."""
+def _spooler_candidates(device, view, devices, folder, context, *, cached_only=False):
+    """Spooler preset name, ID and spool ID for each matched slot. None means the map needs a read."""
     try:
-        source = spools.read_source()
-        _, accepted = spools.match(view, device, devices, source)
-        if not accepted or not context:
+        if not context:
             return {}
-        profiles = spools.read_profiles(folder, source.get("started"))
+        source = spools.read_source()
+        _, accepted = spools.match(view, device, devices, source, annotate=False)
+        if not accepted:
+            return {}
+        profiles = spools.read_profiles(
+            folder, source.get("started"), cached_only=cached_only
+        )
+        if profiles is spools.PROFILES_PENDING:
+            return None
         candidates = {}
         for place, (sid, row) in accepted.items():
             value = spools.tray_preset(profiles, sid, row, context[:2])
             if value:
-                candidates[place] = value
+                candidates[place] = (*value, sid)
         return candidates
     except Exception:  # noqa: BLE001 - keep the Generic profile when Spooler data is unusable.
         return {}
@@ -268,7 +274,7 @@ def _compatible_spooler_ids(candidates, context):
     except (AttributeError, RuntimeError, TypeError, ValueError):
         return {}
     ids = {}
-    for place, (name, value) in candidates.items():
+    for place, (name, value, _) in candidates.items():
         try:
             # AMS sync uses saved collection presets, even if the selected one has unsaved edits.
             preset = (
@@ -517,7 +523,10 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
                         return
                     if name == "status" or (name == "connection" and args[0] == 0):
                         device = self._target
-                        if device is None or not self._current(device, generation):
+                        if device is None:
+                            return
+                        devices = self._devices()
+                        if self._lookup(self._selected, devices) != device:
                             return
                         if queue is not None and context is not False:
                             # Orca runs this on its UI thread and changes the printer preset there, often without
@@ -534,11 +543,27 @@ if isinstance(getattr(_api, "PrinterAgentBase", None), type) and callable(
                             fn(*args)
                         else:
                             dev_id, view, storage = args
-                            ids = (
-                                _compatible_spooler_ids(candidates, context)
-                                if queue is not None
-                                else {}
-                            )
+                            ids = {}
+                            if queue is not None and candidates:
+                                ids = _compatible_spooler_ids(candidates, context)
+                                current = _spooler_candidates(
+                                    device,
+                                    view,
+                                    devices,
+                                    self._folder,
+                                    context,
+                                    cached_only=True,
+                                )
+                                if current is None:
+                                    self._wake.set()
+                                    return
+                                if current != candidates:
+                                    self._wake.set()
+                                    ids = {
+                                        place: value
+                                        for place, value in ids.items()
+                                        if current.get(place) == candidates[place]
+                                    }
                             fn(dev_id, _status(device, view, storage, ids))
 
             try:
