@@ -212,6 +212,55 @@ class Tests(unittest.TestCase):
             Device.create({"label": "A", "host": "172.16.12.7"}).port, 9999
         )
 
+    def test_names_compare_like_spoolman_locations(self):
+        saved = self.control.handle(
+            "save", {"label": " Oficina  K2 ", "host": "192.168.2.101"}
+        )
+        twin = saved["selected"]
+        self.assertEqual(saved["printers"][1]["label"], "Oficina  K2")
+        stored = self.path.read_text()
+        for label in ("oficina k2", "OFICINA   K2", "  oficina k2  "):
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(Fault, "^duplicate_printer$"):
+                    self.control.handle(
+                        "save", {"label": label, "host": "192.168.2.102"}
+                    )
+                with self.assertRaisesRegex(Fault, "^duplicate_printer$"):
+                    self.control.handle("save", {"device": self.id, "label": label})
+                self.assertEqual(self.path.read_text(), stored)
+        renamed = self.control.handle("save", {"device": twin, "label": "oficina   k2"})
+        self.assertEqual(renamed["printers"][1]["label"], "oficina   k2")
+
+    def test_stored_twin_names_load_unchanged_and_rename_resolves(self):
+        twin = "c" * 32
+        old = json.loads(self.path.read_text())
+        old["devices"][0]["label"] = "K2 Oficina"
+        old["devices"].append(
+            {
+                **old["devices"][0],
+                "id": twin,
+                "label": "k2   oficina",
+                "host": "192.168.2.101",
+            }
+        )
+        data = json.dumps(old)
+        self.path.write_text(data)
+        control = Control(Store(self.path), self.printer)
+        self.assertEqual(
+            [p["label"] for p in control.handle("config", {})["printers"]],
+            ["K2 Oficina", "k2   oficina"],
+        )
+        with self.assertRaisesRegex(Fault, "^duplicate_printer$"):
+            control.handle("save", {"device": twin, "label": "k2   oficina", "port": 9998})
+        self.assertEqual(self.path.read_text(), data)
+        control.handle("save", {"device": twin, "label": "K2 Bancada"})
+        devices = Store(self.path).devices
+        self.assertEqual(json.loads(self.path.read_text())["devices"][0], old["devices"][0])
+        self.assertEqual(
+            {k: (d.label, d.host) for k, d in devices.items()},
+            {self.id: ("K2 Oficina", "192.168.2.100"), twin: ("K2 Bancada", "192.168.2.101")},
+        )
+
     def test_private_storage_and_config(self):
         self.assertNotIn("192.168.2.100", repr(self.saved))
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)

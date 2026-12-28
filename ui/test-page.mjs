@@ -216,6 +216,27 @@ try {
     }
     await page.setViewportSize(size);
   };
+  // Colour swatches keep the printer's fill and 12 px size; the outline uses the control border token and
+  // reaches 3:1 against the slot card (WCAG 2.2, 1.4.11), so near-black and near-white fills stay visible.
+  const swatches = theme => page.evaluate(() => {
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    const rgba = color => { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data]; };
+    const lum = color => rgba(color).slice(0, 3).map(v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+      .reduce((sum, v, n) => sum + v * [0.2126, 0.7152, 0.0722][n], 0);
+    const probe = document.createElement('i');
+    probe.style.color = 'var(--oui-control-border)';
+    document.body.append(probe);
+    const token = getComputedStyle(probe).color;
+    probe.remove();
+    return [...document.querySelectorAll('.slot-title i')].map(swatch => {
+      const style = getComputedStyle(swatch), box = swatch.getBoundingClientRect();
+      let card = swatch.parentElement;
+      while (card.parentElement && rgba(getComputedStyle(card).backgroundColor)[3] < 255) card = card.parentElement;
+      const [a, b] = [lum(style.borderTopColor), lum(getComputedStyle(card).backgroundColor)];
+      return style.borderTopColor === token && style.borderTopWidth === '1px' && box.width === 12 && box.height === 12
+        && style.backgroundColor === swatch.style.backgroundColor && (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 3;
+    });
+  }).then(checks => assert.ok(checks.length > 1 && checks.every(Boolean), `swatch outlines in ${theme}: ${checks}`));
   await page.clock.install();
   await page.goto('http://example.test/');
   await page.waitForFunction(() => document.documentElement.dataset.orcaUiTheme === 'dark');
@@ -230,6 +251,7 @@ try {
   await page.getByText(/Name and type disagree/).waitFor();
   await page.getByText('External spool', { exact: true }).waitFor();
   await page.locator('.external').getByText('TPU 95A').waitFor();
+  await swatches('dark');
   assert.equal(await page.locator('.cfs').getByText('TPU 95A').count(), 0);
   assert.equal(await count('sync_status'), 0);
   await button('Check sync setup').click();
@@ -585,6 +607,7 @@ try {
   await page.getByText('Trabalho atual', { exact: true }).waitFor();
   await page.getByText('Unidade CFS 1', { exact: true }).waitFor();
   await page.getByText('Carretel externo', { exact: true }).waitFor();
+  await swatches('light');
   await page.getByText('Término previsto', { exact: true }).waitFor();
   await page.getByText(/Nome e tipo divergem/).waitFor();
   await page.evaluate(() => {
@@ -632,7 +655,7 @@ try {
   assert.equal(await noOverflow(), true);
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
-  console.log('Offline Chrome passed. Verified en and pt-BR, dark/light at 320 px, command and setting rollbacks, read-only history, details and project filaments, Spooler spools by CFS position with one-line grams and slot titles at 920, 360 and 320 px, and opt-in camera lifetime.');
+  console.log('Offline Chrome passed. Verified en and pt-BR, dark/light at 320 px, command and setting rollbacks, read-only history, details and project filaments, Spooler spools by CFS position with one-line grams and slot titles at 920, 360 and 320 px, 3:1 swatch outlines in both themes, and opt-in camera lifetime.');
 } finally {
   await browser.close();
 }

@@ -890,7 +890,7 @@ progress::-webkit-progress-value { background: var(--oui-primary); border-radius
 .slots li { background: var(--oui-inset); border-radius: 8px; padding: 8px; overflow-wrap: anywhere; }
 .slots small, .saved small { display: block; }
 .slot-title { font-size: .78rem; color: var(--oui-muted); }
-.slot-title i { width: 12px; height: 12px; border: 1px solid var(--oui-border); border-radius: 50%; }
+.slot-title i { width: 12px; height: 12px; border: 1px solid var(--oui-control-border); border-radius: 50%; }
 .saved li { border-bottom: 1px solid var(--oui-border); padding: 8px 0; overflow-wrap: anywhere; }
 .actions { flex-wrap: wrap; }
 .notice { padding: 9px 12px; border-radius: 8px; background: var(--oui-info-bg); color: var(--oui-text); }

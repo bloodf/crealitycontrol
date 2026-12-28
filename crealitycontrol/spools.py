@@ -14,6 +14,8 @@ Adapted on 2026-12-28 by Heitor Ramon Ribeiro (bloodf) from GPL-3.0-only code:
   (_location_key, location_for) and the spool_source contract in plugin/spooler/peers.py.
 - Kobra Control, https://github.com/bloodf/kobracontrol at 3dfc5e9: src/kobracontrol/spooler_bridge.py
   (profiles_problem, profile_lookup, _label_lookup, tray_filament_id).
+- Flashforge Control, https://github.com/bloodf/flashforgecontrol at 529cf9b: src/flashforgecontrol/spools.py
+  (FIRST_SOURCE and the Spooler version check in Reader.snapshot), added 2026-12-28.
 Changes: only the mesh capability is read (no presence or stock files, no Spooler settings); positions
 are Creality CFS S1-S16; every uncertain, stale, partial, duplicated or ambiguous reading is refused
 instead of guessed; a preset id is reported only for the exact printer label of the active preset.
@@ -38,6 +40,7 @@ FUTURE_SLACK = 5.0
 ROWS_MAX = 2000
 POSITIONS = 16
 BEAT = 5.0
+FIRST_SOURCE = (0, 39, 17)  # the first Spooler release publishing "spool_source"
 FAMILY = {"native": "creality-lan", "moonraker": "creality-moonraker"}
 PROFILES_FILE = ("spooler", "profiles.json")
 PROFILES_MAX = 2 * 1024 * 1024
@@ -150,7 +153,10 @@ def read_source(now=None):
         return {"state": "stopped" if peer.state == "stale" else "incompatible"}
     cap = peer.cap("spool_source", 1)
     if cap is None:
-        return {"state": peer.cap_state("spool_source", 1)}
+        # Spooler 0.39.17+ publishes the capability with its first Spoolman read; older ones never do.
+        state = peer.cap_state("spool_source", 1)
+        version = tuple(int(n) for n in re.findall(r"\d+", str(peer.version))[:3])
+        return {"state": "waiting" if state == "update" and version >= FIRST_SOURCE else state}
     gen, rows, ts = cap.get("gen"), cap.get("rows"), _num(cap.get("ts"))
     if type(gen) is not int or not isinstance(peer.session, str) or not peer.session:
         return {"state": "invalid"}

@@ -353,6 +353,36 @@ class JointTest(unittest.TestCase):
         self.assertFalse((self.data / "crealitycontrol").exists())
         self.assertEqual(self.fake.writes(), [])
 
+    def test_current_spooler_before_its_first_read_is_waiting(self):
+        page, posted, _ = self.open_page()
+        self.sp._peer.update(users=0, thread=None, stop=None)
+        self.sp.start_presence()
+        self.addCleanup(lambda: self.sp._peer["users"] and self.sp.stop_presence())
+        result = self.status(page, posted)
+        self.assertEqual(result["spooler"], {"state": "waiting"})
+        self.assertFalse(
+            any("spool" in s for box in result["boxes"] for s in box["slots"])
+        )
+        self.assertTrue(self.sp.get_spools(self.fake.url)["ok"])
+        self.assertEqual(self.status(page, posted)["spooler"]["state"], "ok")
+        self.assertEqual(self.fake.writes(), [])
+
+    def test_stored_twin_names_keep_spools_hidden(self):
+        path = self.storage / "printers.json"
+        data = json.loads(path.read_text())
+        data["devices"][1].update(label="workshop   k2", protocol="native", port=9999)
+        path.write_text(json.dumps(data))
+        stored = path.read_text()
+        self.start_spooler()
+        page, posted, _ = self.open_page()
+        result = self.status(page, posted)
+        self.assertEqual(result["spooler"]["state"], "collision")
+        self.assertFalse(
+            any("spool" in s for box in result["boxes"] for s in box["slots"])
+        )
+        self.assertEqual(path.read_text(), stored)
+        self.assertEqual(self.fake.writes(), [])
+
     def test_other_printer_and_a_name_used_by_two_plugins(self):
         self.start_spooler()
         page, posted, _ = self.open_page()

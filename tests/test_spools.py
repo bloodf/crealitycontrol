@@ -245,13 +245,36 @@ class SpoolsTests(unittest.TestCase):
         self.spooler.join(caps={"spool_source": {**source([]), "v": 2}})
         self.assertEqual(spools.read_source(now)["state"], "newer")
         self.spooler.join(caps={"stock": {"v": 1}})
-        self.assertEqual(spools.read_source(now)["state"], "update")
+        self.assertEqual(spools.read_source(now)["state"], "waiting")
         self.publish([])
         self.spooler.clock = lambda: now - 61
         self.spooler.touch()
         self.assertEqual(spools.read_source(now)["state"], "stopped")
         self.spooler.leave()
         self.assertEqual(spools.read_source(now)["state"], "absent")
+
+    def test_missing_capability_waits_only_for_a_spooler_that_publishes_it(self):
+        # Spooler 0.39.17+ publishes spool_source with its first Spoolman read, up to one beat after loading.
+        cases = [
+            ("0.48.4", {}, "waiting"),
+            ("0.39.17", {}, "waiting"),
+            ("1.2", {}, "waiting"),
+            ("0.39.16", {}, "update"),
+            ("", {}, "update"),
+            ("dev", {}, "update"),
+            ("0.48.4", {"spool_source": {"v": 2}}, "newer"),
+            ("0.39.16", {"spool_source": {"v": 2}}, "newer"),
+        ]
+        for version, caps, state in cases:
+            with self.subTest(version=version, caps=caps):
+                self.spooler.leave()
+                self.spooler = mesh.Mesh("spooler", "Spooler", version)
+                self.addCleanup(self.spooler.leave)
+                self.spooler.join(caps={"stock": {"v": 1}, **caps})
+                self.assertEqual(spools.read_source()["state"], state)
+                view = native_fixture("k2pro_box_sample.json")
+                self.assertEqual(self.matched(view), ({"state": state}, {}))
+                self.assertFalse(any("spool" in s for s in slots(view).values()))
 
     def test_session_change_drops_the_old_key(self):
         self.publish([row(1, "Workshop K2 S1")])

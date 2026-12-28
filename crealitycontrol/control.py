@@ -13,6 +13,7 @@ from threading import Event
 
 from . import camera
 from .protocol import Fault, Printer, label
+from .spools import location_key
 
 LAN = tuple(
     map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -279,9 +280,11 @@ class Control:
         device = Device.create(args, prior)
         if len(existing) >= MAX_DEVICES and not prior:
             raise Fault("too_many")
+        # Names compare as Spoolman locations do (case and spacing ignored); the label is saved as typed.
+        # Stored twins stay loadable, and renaming one of them resolves the conflict.
         for other in existing.values():
             if other.id != device.id and (
-                device.label.casefold() == other.label.casefold()
+                location_key(device.label) == location_key(other.label)
                 or (device.host, device.protocol, device.port)
                 == (other.host, other.protocol, other.port)
             ):

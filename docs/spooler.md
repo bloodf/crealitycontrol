@@ -6,7 +6,7 @@ Spooler has no CFS support of its own. The position comes from the Spoolman **Lo
 
 ## Set the location
 
-1. In Creality Control, give each printer a name that no other printer uses, in this plugin, in Kobra Control or U1 Control, or anywhere else in Spoolman. Case and repeated spaces are ignored when names are compared.
+1. In Creality Control, give each printer a name that no other printer uses, in this plugin, in Kobra Control or U1 Control, or anywhere else in Spoolman. Case and repeated spaces are ignored when names are compared. Creality Control refuses to save a name that matches another saved printer this way, such as `k2   oficina` next to `K2 Oficina`, and keeps the name as you typed it. Printers saved with such names by an earlier version still load unchanged and show no spool until you rename one of them.
 2. Set the spool’s location to the exact printer name, one space, `S` and the position number without a leading zero. For a printer named `Workshop K2`, the first slot of unit 1 is `Workshop K2 S1`. `Workshop K2 S01`, `Workshop K2-S1` and `Workshop K2S1` are not read. In Spooler 0.48.4, open **Spools**, open the spool’s actions menu, choose **Move**, type the text in **Location** and choose **Save**. **Edit** > **Location** in Spooler, or the location field in Spoolman, does the same.
 3. Number positions by unit, never by order of connection: unit 1 uses S1 to S4, unit 2 uses S5 to S8, unit 3 uses S9 to S12 and unit 4 uses S13 to S16. Position = 4 × (unit − 1) + slot. If unit 2 is missing, unit 3 still starts at S9: its first slot on `Workshop K2` is `Workshop K2 S9`.
 4. Give each position to one spool. Spooler does not check for duplicates when you type a location, so clear the label from the previous spool first. Two spools with the same label are both hidden.
@@ -23,6 +23,7 @@ When Spooler is running, the CFS panel shows `S1` to `S16` next to each slot and
 Creality Control hides the spool instead of guessing when:
 
 - Spooler is not running in this OrcaSlicer, is stopped, is not using Spoolman, failed to read it, or shared stock without a valid Spoolman source.
+- Spooler has not read Spoolman yet. After Spooler loads or reloads, this takes up to one Spooler heartbeat, about 5 seconds, and the panel says it is waiting. Spooler releases before 0.39.17, or with no readable version, never share stock, so the panel asks you to update Spooler. A newer stock format asks you to update Creality Control.
 - Spooler’s last read is more than 120 seconds old, or its list is truncated or in a format this version does not read.
 - Another saved printer, or a printer published by another plugin, uses the same name.
 - Two spools use the same location, or Spooler lists one spool twice.
@@ -51,4 +52,4 @@ This feature was tested with simulated printers, published CFS samples and the r
 
 ## Credits
 
-The mesh client is Orca UI Foundation v6.1.1 `python/slim/mesh.py` (MIT). The reader and preset lookup were adapted on 2026-12-28 from U1 Control, Spooler and Kobra Control (GPL-3.0-only). Test samples come from jordyke20’s orca-creality-cfs-control and Rui Valim’s orca-creality-cfs-sync (MIT). See [NOTICE.md](../NOTICE.md) and [test fixtures](../tests/fixtures/README.md).
+The mesh client is Orca UI Foundation v6.1.1 `python/slim/mesh.py` (MIT). The reader and preset lookup were adapted on 2026-12-28 from U1 Control, Spooler, Kobra Control and Flashforge Control (GPL-3.0-only). Test samples come from jordyke20’s orca-creality-cfs-control and Rui Valim’s orca-creality-cfs-sync (MIT). See [NOTICE.md](../NOTICE.md) and [test fixtures](../tests/fixtures/README.md).
