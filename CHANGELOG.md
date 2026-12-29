@@ -4,6 +4,7 @@
 
 **First experimental preview.** Tests use simulated printers and a simulated OrcaSlicer host. Installation in OrcaSlicer and operation on real printers remain unverified. Use a trusted LAN and keep print controls disabled until you can check the printer in person.
 
+- Use the same new icon in the OrcaSlicer tab, the dashboard and the plugin gallery.
 - Monitor the current job and temperatures over Creality LAN or Moonraker. Check optional CFS slots against project filaments and read Spooler stock.
 - Review recent jobs and camera images on compatible firmware. Print controls and Moonraker file transfer require separate opt-ins. Sending a file does not start a print.
 

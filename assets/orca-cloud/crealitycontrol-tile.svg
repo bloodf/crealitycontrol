@@ -1,15 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <title>Creality Control</title>
-  <defs>
-    <linearGradient id="gantry" x2=".82" y2="1">
-      <stop stop-color="#079b92"/>
-      <stop offset="1" stop-color="#045769"/>
-    </linearGradient>
-  </defs>
-  <rect width="512" height="512" rx="82" fill="url(#gantry)"/>
-  <g fill="none" stroke="white" stroke-width="25" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M105 294V139q0-26 26-26h250q26 0 26 26v155"/>
-    <path d="M105 188h102m98 0h102M207 169v48l49 45 49-45v-48z"/>
-    <path d="M171 304h170l64 68H107zM144 395v6m224-6v6"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+<title id="title">Creality Control</title>
+<defs>
+  <linearGradient id="enamel" x1=".22" x2=".78" y2="1">
+    <stop stop-color="#17cdbb"/><stop offset=".5" stop-color="#02988e"/><stop offset="1" stop-color="#005365"/>
+  </linearGradient>
+  <linearGradient id="rim" x2="0" y2="1">
+    <stop stop-color="#fff" stop-opacity=".43"/><stop offset=".4" stop-color="#fff" stop-opacity=".04"/><stop offset="1" stop-color="#00343c" stop-opacity=".36"/>
+  </linearGradient>
+  <linearGradient id="ice" x2=".25" y2="1"><stop stop-color="#ffffff"/><stop offset="1" stop-color="#9af4ed"/></linearGradient>
+  <linearGradient id="signal" x2=".2" y2="1"><stop stop-color="#e5ff91"/><stop offset="1" stop-color="#74f6a1"/></linearGradient>
+  <linearGradient id="well" x2="0" y2="1"><stop stop-color="#00343c"/><stop offset="1" stop-color="#005365"/></linearGradient>
+  <filter id="lift" x="-40%" y="-40%" width="180%" height="200%" color-interpolation-filters="sRGB">
+    <feDropShadow dx="0" dy="4" stdDeviation="3.3" flood-color="#00343c" flood-opacity=".38"/>
+    <feDropShadow dx="0" dy="1.2" stdDeviation=".35" flood-color="#00343c" flood-opacity=".28"/>
+  </filter>
+</defs>
+<rect width="128" height="128" rx="30" fill="url(#enamel)"/>
+<rect x="1" y="1" width="126" height="126" rx="29" fill="none" stroke="url(#rim)" stroke-width="1.5"/>
+<g filter="url(#lift)" fill="#fff" stroke-linecap="round" stroke-linejoin="round">
+<path d="M22 84V36Q22 21 37 21H91Q106 21 106 36V84A6 6 0 0 1 94 84V39Q94 33 88 33H40Q34 33 34 39V84A6 6 0 0 1 22 84" fill="url(#ice)"/>
+<path d="M47 32H81V41Q81 45 78 47L68 54Q64 57 60 54L50 47Q47 45 47 41Z"/>
+<path d="M59 62Q64 59 69 62L82 68 64 77 46 68Z" fill="#e5ff91"/>
+<path d="M46 68L64 77 82 68V82L64 91 46 82Z" fill="url(#signal)"/>
+<path d="M64 77L82 68V82L64 91Z" fill="#02988e" opacity=".42"/>
+<rect x="18" y="94" width="92" height="12" rx="6"/>
+</g>
 </svg>
