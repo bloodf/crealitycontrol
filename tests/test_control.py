@@ -33,11 +33,17 @@ class FakePrinter:
         return data
 
 
+def mutate(control, kind, args):
+    return control.handle(kind, {**args, "revision": control.store.page_revision})
+
+
 def concurrent_save(path, barrier, replies, index):
     control = Control(Store(path))
     barrier.wait(timeout=10)
     try:
-        control.handle("save", {"label": f"Bench {index}", "host": f"192.168.2.{index}"})
+        mutate(
+            control, "save", {"label": f"Bench {index}", "host": f"192.168.2.{index}"}
+        )
     except Fault as exc:
         replies.put(str(exc))
     else:
@@ -52,13 +58,14 @@ class Tests(unittest.TestCase):
         self.store = Store(self.path)
         self.printer = FakePrinter()
         self.control = Control(self.store, self.printer)
-        self.saved = self.control.handle(
-            "save", {"label": "Workshop", "host": "192.168.2.100"}
+        self.saved = mutate(
+            self.control, "save", {"label": "Workshop", "host": "192.168.2.100"}
         )
         self.id = self.saved["selected"]
 
     def moonraker(self):
-        saved = self.control.handle(
+        saved = mutate(
+            self.control,
             "save",
             {
                 "device": self.id,
@@ -75,14 +82,14 @@ class Tests(unittest.TestCase):
 
     def test_send_is_separate_persistent_and_target_specific(self):
         with self.assertRaisesRegex(Fault, "unsupported"):
-            self.control.handle("send_settings", {"device": self.id, "enabled": True})
+            mutate(self.control, "send_settings", {"device": self.id, "enabled": True})
         args = self.moonraker()
-        self.control.handle("send_settings", {**args, "enabled": True})
+        mutate(self.control, "send_settings", {**args, "enabled": True})
         device = Store(self.path).devices[self.id]
         self.assertTrue(device.send_enabled)
         self.assertFalse(device.enabled)
         edits = {**args, "label": "New label", "protocol": "moonraker"}
-        self.control.handle("save", edits)
+        mutate(self.control, "save", edits)
         self.assertTrue(Store(self.path).devices[self.id].send_enabled)
         for change in (
             {"host": "10.1.2.3"},
@@ -92,14 +99,14 @@ class Tests(unittest.TestCase):
             {"protocol": "native"},
         ):
             self.assertFalse(Device.create({**edits, **change}, device).send_enabled)
-        self.control.handle("controls", {**args, "enabled": True})
-        self.control.handle("send_settings", {**args, "enabled": False})
+        mutate(self.control, "controls", {**args, "enabled": True})
+        mutate(self.control, "send_settings", {**args, "enabled": False})
         restored = Store(self.path).devices[self.id]
         self.assertTrue(restored.enabled)
         self.assertFalse(restored.send_enabled)
-        self.control.handle("save", {"host": "10.1.2.3", "label": "Other"})
+        mutate(self.control, "save", {"host": "10.1.2.3", "label": "Other"})
         with self.assertRaisesRegex(Fault, "target_changed"):
-            self.control.handle("send_settings", {**args, "enabled": True})
+            mutate(self.control, "send_settings", {**args, "enabled": True})
 
     def test_send_setting_missing_or_malformed(self):
         old = json.loads(self.path.read_text())
@@ -225,8 +232,8 @@ class Tests(unittest.TestCase):
         )
 
     def test_names_compare_like_spoolman_locations(self):
-        saved = self.control.handle(
-            "save", {"label": " Oficina  K2 ", "host": "192.168.2.101"}
+        saved = mutate(
+            self.control, "save", {"label": " Oficina  K2 ", "host": "192.168.2.101"}
         )
         twin = saved["selected"]
         self.assertEqual(saved["printers"][1]["label"], "Oficina  K2")
@@ -234,13 +241,15 @@ class Tests(unittest.TestCase):
         for label in ("oficina k2", "OFICINA   K2", "  oficina k2  "):
             with self.subTest(label=label):
                 with self.assertRaisesRegex(Fault, "^duplicate_printer$"):
-                    self.control.handle(
-                        "save", {"label": label, "host": "192.168.2.102"}
+                    mutate(
+                        self.control, "save", {"label": label, "host": "192.168.2.102"}
                     )
                 with self.assertRaisesRegex(Fault, "^duplicate_printer$"):
-                    self.control.handle("save", {"device": self.id, "label": label})
+                    mutate(self.control, "save", {"device": self.id, "label": label})
                 self.assertEqual(self.path.read_text(), stored)
-        renamed = self.control.handle("save", {"device": twin, "label": "oficina   k2"})
+        renamed = mutate(
+            self.control, "save", {"device": twin, "label": "oficina   k2"}
+        )
         self.assertEqual(renamed["printers"][1]["label"], "oficina   k2")
 
     def test_stored_twin_names_load_unchanged_and_rename_resolves(self):
@@ -263,14 +272,21 @@ class Tests(unittest.TestCase):
             ["K2 Oficina", "k2   oficina"],
         )
         with self.assertRaisesRegex(Fault, "^duplicate_printer$"):
-            control.handle("save", {"device": twin, "label": "k2   oficina", "port": 9998})
+            mutate(
+                control, "save", {"device": twin, "label": "k2   oficina", "port": 9998}
+            )
         self.assertEqual(self.path.read_text(), data)
-        control.handle("save", {"device": twin, "label": "K2 Bancada"})
+        mutate(control, "save", {"device": twin, "label": "K2 Bancada"})
         devices = Store(self.path).devices
-        self.assertEqual(json.loads(self.path.read_text())["devices"][0], old["devices"][0])
+        self.assertEqual(
+            json.loads(self.path.read_text())["devices"][0], old["devices"][0]
+        )
         self.assertEqual(
             {k: (d.label, d.host) for k, d in devices.items()},
-            {self.id: ("K2 Oficina", "192.168.2.100"), twin: ("K2 Bancada", "192.168.2.101")},
+            {
+                self.id: ("K2 Oficina", "192.168.2.100"),
+                twin: ("K2 Bancada", "192.168.2.101"),
+            },
         )
 
     def test_concurrent_processes_cannot_overwrite_each_other(self):
@@ -295,30 +311,85 @@ class Tests(unittest.TestCase):
         del legacy["revision"]
         self.path.write_text(json.dumps(legacy))
         first, second = Control(Store(self.path)), Control(Store(self.path))
-        self.assertEqual(first.handle("config", {}), self.saved)
+        view = first.handle("config", {})
+        self.assertNotEqual(view["revision"], self.saved["revision"])
+        self.assertEqual(view, {**self.saved, "revision": first.store.page_revision})
         self.assertEqual(json.loads(self.path.read_text()), legacy)
-        first.handle("save", {"label": "New", "host": "192.168.2.101"})
+        mutate(first, "save", {"label": "New", "host": "192.168.2.101"})
         updated = self.path.read_bytes()
         self.assertTrue(json.loads(updated)["revision"])
         with self.assertRaisesRegex(Fault, "^config_changed$"):
-            second.handle("remove", {"device": self.id})
+            mutate(second, "remove", {"device": self.id})
         self.assertEqual(self.path.read_bytes(), updated)
         self.assertEqual(second.store.public(), first.store.public())
 
+    def test_lost_conflict_cannot_authorize_or_edit_a_replacement(self):
+        self.moonraker()
+        legacy = json.loads(self.path.read_text())
+        del legacy["revision"]
+        self.path.write_text(json.dumps(legacy))
+        shown = self.control.handle("config", {})
+        self.assertRegex(shown["revision"], "^[0-9a-f]{64}$")
+        self.assertNotIn("SECRET", repr(shown))
+        other = Control(Store(self.path))
+        replacement = mutate(
+            other,
+            "save",
+            {
+                "device": self.id,
+                "protocol": "moonraker",
+                "label": "Replacement",
+                "host": "192.168.2.101",
+            },
+        )
+        unchanged = self.path.read_bytes()
+        replies = Queue()
+        bridge = PageBridge(replies.put, self.control)
+        args = {"revision": shown["revision"], "device": self.id, "enabled": True}
+        bridge.receive({"id": 1, "type": "controls", "args": args})
+        # The worker adopts the new file. The page never receives its conflict.
+        self.assertEqual(replies.get(timeout=3)["error"], "config_changed")
+        self.assertEqual(self.store.public(), replacement)
+        edit = {"label": "Old edit", "protocol": "moonraker"}
+        for kind, values in (
+            ("controls", args),
+            ("send_settings", args),
+            ("save", {**args, **edit}),
+            ("save", {**edit, "host": "192.168.2.102", "revision": shown["revision"]}),
+            ("remove", args),
+            ("select", args),
+            ("controls", {"device": self.id, "enabled": True}),
+        ):
+            with (
+                self.subTest(kind=kind),
+                self.assertRaisesRegex(Fault, "^config_changed$"),
+            ):
+                self.control.handle(kind, values)
+            self.assertEqual(self.path.read_bytes(), unchanged)
+        device = Store(self.path).devices[self.id]
+        self.assertEqual((device.host, device.label), ("192.168.2.101", "Replacement"))
+        self.assertFalse(device.enabled or device.send_enabled)
+        current = self.control.handle("config", {})
+        self.assertNotEqual(current["revision"], shown["revision"])
+        updated = self.control.handle(
+            "controls", {**args, "revision": current["revision"]}
+        )
+        self.assertTrue(updated["printers"][0]["enabled"])
+
     def test_stale_selection_reloads_without_restoring_removed_printer(self):
         other = Control(Store(self.path))
-        other.handle("remove", {"device": self.id})
+        mutate(other, "remove", {"device": self.id})
         with self.assertRaisesRegex(Fault, "^config_changed$"):
-            self.control.handle("select", {"device": self.id})
+            mutate(self.control, "select", {"device": self.id})
         self.assertEqual(self.control.handle("config", {}), other.store.public())
         self.assertFalse(Store(self.path).devices)
-        self.control.handle("save", {"label": "New", "host": "192.168.2.101"})
+        mutate(self.control, "save", {"label": "New", "host": "192.168.2.101"})
         self.assertEqual(len(Store(self.path).devices), 1)
 
     def test_prepare_checks_persisted_controls_before_reading_printer(self):
         args = {"device": self.id}
-        self.control.handle("controls", {**args, "enabled": True})
-        Control(Store(self.path)).handle("controls", {**args, "enabled": False})
+        mutate(self.control, "controls", {**args, "enabled": True})
+        mutate(Control(Store(self.path)), "controls", {**args, "enabled": False})
         with patch.object(self.printer, "sample") as sample:
             with self.assertRaisesRegex(Fault, "^config_changed$"):
                 self.control.handle("prepare", {**args, "action": "pause"})
@@ -326,14 +397,18 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.store.devices[self.id].enabled)
 
     def test_removal_or_revocation_invalidates_confirmation(self):
-        for kind, restore in (("controls", False), ("controls", True), ("remove", False)):
+        for kind, restore in (
+            ("controls", False),
+            ("controls", True),
+            ("remove", False),
+        ):
             with self.subTest(kind=kind, restore=restore):
                 token = self.prepare()["token"]
                 other = Control(Store(self.path))
-                other.handle(kind, {"device": self.id, "enabled": False})
+                mutate(other, kind, {"device": self.id, "enabled": False})
                 if restore:
                     # Even restoring the same permissions must not restore the ticket.
-                    other.handle(kind, {"device": self.id, "enabled": True})
+                    mutate(other, kind, {"device": self.id, "enabled": True})
                 with self.assertRaisesRegex(Fault, "^config_changed$"):
                     self.control.handle("run", {"device": self.id, "token": token})
                 self.assertIsNone(self.control.confirmation)
@@ -345,7 +420,11 @@ class Tests(unittest.TestCase):
         sample = self.printer.sample
 
         def revoke(*args):
-            Control(Store(self.path)).handle("controls", {"device": self.id, "enabled": False})
+            mutate(
+                Control(Store(self.path)),
+                "controls",
+                {"device": self.id, "enabled": False},
+            )
             return sample(*args)
 
         with (
@@ -390,7 +469,7 @@ class Tests(unittest.TestCase):
                 self.assertEqual(self.path.read_text(), data)
 
     def prepare(self, action="pause"):
-        self.control.handle("controls", {"device": self.id, "enabled": True})
+        mutate(self.control, "controls", {"device": self.id, "enabled": True})
         return self.control.handle("prepare", {"device": self.id, "action": action})
 
     def test_command_off_and_single_use(self):
@@ -440,8 +519,8 @@ class Tests(unittest.TestCase):
 
     def test_switch_clears_confirmation(self):
         ticket = self.prepare()["token"]
-        self.control.handle("save", {"label": "Second", "host": "192.168.2.101"})
-        self.control.handle("select", {"device": self.id})
+        mutate(self.control, "save", {"label": "Second", "host": "192.168.2.101"})
+        mutate(self.control, "select", {"device": self.id})
         with self.assertRaises(Fault):
             self.control.handle("run", {"device": self.id, "token": ticket})
         self.assertEqual(self.printer.calls, [])
@@ -599,7 +678,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(sample["temps"]["nozzle"], [205, 210])
 
     def test_moonraker_confirmation_requires_fresh_same_job(self):
-        saved = self.control.handle(
+        saved = mutate(
+            self.control,
             "save",
             {"label": "Moonraker", "host": "192.168.2.101", "protocol": "moonraker"},
         )

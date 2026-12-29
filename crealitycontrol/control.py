@@ -1,5 +1,6 @@
 """Private configuration and the one-use confirmation lifecycle."""
 
+import hmac
 import ipaddress
 import json
 import os
@@ -19,6 +20,7 @@ from .spools import location_key
 LAN = tuple(
     map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 )
+_REVISION_KEY = secrets.token_bytes(32)
 MAX_DEVICES = 24
 MAX_CONFIG_BYTES = 64 * 1024
 CONFIRM_SECONDS = 20
@@ -206,11 +208,21 @@ class Store:
         ) as exc:
             raise Fault("storage") from exc
 
-    def verify(self):
+    @property
+    def page_revision(self):
+        # Keep private file contents opaque even for predictable legacy records.
+        return hmac.digest(_REVISION_KEY, self.revision or b"", "sha256").hex()
+
+    def refresh(self):
         current = Store(self.path)
         if current.revision != self.revision:
             self.devices, self.selected = current.devices, current.selected
             self.revision = current.revision
+            return True
+        return False
+
+    def verify(self):
+        if self.refresh():
             raise Fault("config_changed")
 
     @contextmanager
@@ -235,8 +247,10 @@ class Store:
             self.verify()
             yield
 
-    def save(self, devices, selected):
+    def save(self, devices, selected, revision):
         with self.locked():
+            if revision != self.page_revision:
+                raise Fault("config_changed")
             self._write(devices, selected)
 
     def _write(self, devices, selected):
@@ -273,6 +287,7 @@ class Store:
 
     def public(self):
         return {
+            "revision": self.page_revision,
             "printers": [device.public() for device in self.devices.values()],
             "selected": self.selected,
         }
@@ -327,7 +342,9 @@ class Control:
                 == (other.host, other.protocol, other.port)
             ):
                 raise Fault("duplicate_printer")
-        self.store.save({**existing, device.id: device}, device.id)
+        self.store.save(
+            {**existing, device.id: device}, device.id, args.get("revision")
+        )
 
     def read_extra(self, device, kind, args):
         """Run optional reads without delaying status or printer controls."""
@@ -358,6 +375,9 @@ class Control:
 
     def _handle(self, kind, args):
         if kind == "config":
+            if self.store.refresh():
+                self.confirmation = None
+                self.listed_paths.clear()
             return self.store.public()
         if kind in ("select", "remove", "save", "controls", "send_settings", "dismiss"):
             self.confirmation = None
@@ -386,7 +406,7 @@ class Control:
                     devices[device.id] = replace(device, send_enabled=enabled)
                 else:
                     devices[device.id] = replace(device, enabled=enabled)
-            self.store.save(devices, selected)
+            self.store.save(devices, selected, args.get("revision"))
             return self.store.public()
 
         if kind in ("status", "prepare", "run"):

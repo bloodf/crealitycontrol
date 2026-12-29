@@ -137,7 +137,7 @@ class PageBridge:
                         for slot in box["slots"]:
                             slot["profile"] = agent.material_profile(slot)
                     result["spooler"] = self.spooler_view(result, args)
-                elif kind in ("save", "remove"):
+                elif kind in ("config", "save", "remove"):
                     spools.publish(self.control.store.devices)
             except Fault as exc:
                 if str(exc) == "config_changed":
@@ -164,6 +164,9 @@ class PageBridge:
                 and args.get("retry") is True
             ):
                 if kind == "save":
+                    # Do not ask for access to a replacement already known to this worker.
+                    if args.get("revision") != self.control.store.page_revision:
+                        raise Fault("config_changed")
                     prior = self.control._device(args) if args.get("device") else None
                     device = Device.create(args, prior)
                 else:

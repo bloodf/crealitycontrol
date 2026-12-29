@@ -64,10 +64,18 @@ try {
     let deferHistory = false;
     let deferredHistory;
     let deferType, deferred;
+    let revision = 0;
+    let host = '192.168.2.100';
     window.testBridge = {
       defer(type) { deferType = type; },
       release() { deferred(); deferred = undefined; },
-      renameOther() { second.label = 'Changed elsewhere'; },
+      renameOther() { second.label = 'Changed elsewhere'; revision++; },
+      replaceTarget(label, address) {
+        host = address;
+        Object.assign(second, { label, enabled: false, send_enabled: false });
+        revision++;
+      },
+      target() { return { ...second, host, revision: String(revision) }; },
       offline(value) { offline = value; },
       restart() { elapsed = 1; },
       timing(value, seconds) { state = value; remaining = seconds; },
@@ -92,11 +100,16 @@ try {
       onMessage(callback) { receive = callback; },
       postMessage({ type, id, args }) {
         attempts.push({ type, args });
-        const config = () => ({ printers: devices, selected });
+        const mutation = ['save', 'remove', 'select', 'controls', 'send_settings'].includes(type);
+        const config = () => ({ printers: devices, selected, revision: String(revision) });
         const printer = devices.find(device => device.id === args.device);
         let result;
         let error = failures.get(type);
         failures.delete(type);
+        if (mutation && !error) {
+          if (args.revision !== String(revision)) error = 'config_changed';
+          else revision++;
+        }
         if (!error) switch (type) {
           case 'config': result = config(); break;
           case 'save':
@@ -652,13 +665,59 @@ try {
   await button('Settings').click();
   await sendSetting.waitFor();
   await page.getByText(/restart OrcaSlicer to authorize reading sliced files/).waitFor();
+  // A delayed conflict must not leave a second click available on the old target.
+  const target = () => page.evaluate(() => window.testBridge.target());
+  for (const [index, type] of ['controls', 'send_settings', 'save'].entries()) {
+    const shown = await target();
+    const label = 'Replacement ' + index;
+    const host = '192.168.2.' + (101 + index);
+    const reads = await count('config');
+    const writes = await count(type);
+    if (type === 'save') {
+      await button('Edit printer').nth(1).click();
+      await page.getByLabel('Printer name').fill('Stale edit');
+    }
+    await page.evaluate(([type, label, host]) => {
+      window.testBridge.replaceTarget(label, host);
+      window.testBridge.defer(type);
+    }, [type, label, host]);
+    if (type === 'controls') await fail('config', 'busy');
+    await (type === 'save' ? button('Save printer') : type === 'controls' ? controls : sendSetting).click();
+    assert.equal((await last(type)).revision, shown.revision);
+    await page.clock.runFor(20_250);
+    assert.equal(await count('config'), reads + 1);
+    if (type === 'controls') {
+      assert.equal(await button('Settings').isDisabled(), true);
+      assert.equal(await controls.count(), 0);
+      await page.evaluate(() => window.testBridge.release());
+      assert.equal(await button('Settings').isDisabled(), true);
+      await button('Refresh').click();
+      await button('Settings').click();
+    } else if (type === 'send_settings') {
+      await page.evaluate(() => window.testBridge.release());
+    } // Drop the save reply entirely.
+    await page.locator('.saved').getByText(label, { exact: true }).waitFor();
+    assert.equal(await button('Save printer').count(), 0);
+    assert.equal(await controls.isChecked(), false);
+    assert.equal(await sendSetting.isChecked(), false);
+    assert.equal(await count(type), writes + 1);
+    assert.deepEqual(await target(), { ...shown, host, label, revision: String(Number(shown.revision) + 1) });
+    console.log(type, 'timeout: replaced target, no replay, both permissions off');
+  }
+  const beforeUnknown = await count('config');
+  await fail('controls', 'unexpected');
+  await controls.click();
+  await page.getByRole('alert').getByText(/change could not be confirmed/).waitFor();
+  assert.equal(await count('config'), beforeUnknown + 1);
+  assert.equal(await controls.isChecked(), false);
+  const reviewed = await target();
   await fail('send_settings', 'storage');
   await sendSetting.click();
   await page.getByRole('alert').waitFor();
   assert.equal(await sendSetting.isChecked(), false);
   await sendSetting.click();
   await page.waitForFunction(() => !!document.querySelector('[aria-describedby~="send-help"]:checked'));
-  assert.deepEqual(await last('send_settings'), { device: 'two', enabled: true });
+  assert.deepEqual(await last('send_settings'), { device: 'two', enabled: true, revision: reviewed.revision });
   assert.equal(await controls.isChecked(), false);
   await button('Overview').click();
   await select.selectOption('one');

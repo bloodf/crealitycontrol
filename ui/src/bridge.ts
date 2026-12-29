@@ -35,3 +35,9 @@ export function request<T>(type: string, args: Record<string, unknown> = {}): Pr
     }
   });
 }
+
+export async function requestConfig<T extends { revision: string }>(type = 'config', args = {}) {
+  const result = await request<T>(type, args);
+  if (typeof result?.revision !== 'string' || !result.revision) throw new Error('unexpected');
+  return result;
+}

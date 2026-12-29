@@ -77,7 +77,7 @@ The plugin page works independently. Keep your current print host if you only ne
 For the optional [**Device** tab](docs/device.md#connect-a-saved-printer) in OrcaSlicer 2.5.4, use a copy of your printer preset.
 
 1. Before enabling agents, open **Connection** on the copy. In **Physical Printer**, set **Hostname, IP or URL** to the saved printer’s private IPv4 address and port (`IP:port`). Use the saved port, usually `9999` for Creality LAN or `7125` for Moonraker. Save the copy. Skip this step if the printer is already bound to this agent.
-2. In **Preferences**, open **Developer**. Enable **Use printer agents instead of print hosts** only if you want to change how all non-Bambu printers receive jobs.
+2. Enable **Preferences > Developer > Experimental Features > Use printer agents instead of print hosts** only if you want to change how all non-Bambu printers receive jobs.
 3. Edit the copy in Advanced mode. In **Basic information**, find the **Advanced** section and set **Printer Agent** to **Creality Control LAN**. Save the copy.
 4. Select your printer in **Device**. OrcaSlicer may show the address as the name. Check the IP and port against the plugin page. To undo the test, restore the original preset and global preference.
 

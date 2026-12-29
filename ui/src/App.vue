@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import mark from '../../assets/orca-cloud/crealitycontrol-tile.svg?inline';
-import { request } from './bridge';
+import { request, requestConfig } from './bridge';
 import { useLiveCamera } from './liveCamera';
 import { translate } from './strings';
 import TemperatureTrend from './TemperatureTrend.vue';
 
 type Printer = { id: string; label: string; protocol: string; port: number; camera_port: number; has_key: boolean; enabled: boolean; send_enabled?: boolean };
-type Config = { printers: Printer[]; selected: string };
+type Config = { revision: string; printers: Printer[]; selected: string };
 type Slot = { id: number; state?: number | null; type: string; name: string; color: string; percent: number | null;
   profile?: { status: string; name: string; material?: string };
   spool?: { id: number; name: string; grams: number | null }; spool_state?: string };
@@ -33,7 +33,7 @@ function setLocale(event: Event) {
   document.documentElement.lang = locale.value;
 }
 
-const config = ref<Config>({ printers: [], selected: '' });
+const config = ref<Config>({ revision: '', printers: [], selected: '' });
 const selected = computed(() => config.value.printers.find(p => p.id === config.value.selected));
 const snapshot = ref<Status>();
 const sampledAt = ref(0);
@@ -130,7 +130,7 @@ async function execute(callback: () => Promise<void>, refresh = false, context =
   catch (error) {
     const code = error instanceof Error ? error.message : 'unexpected';
     stopCamera();
-    if (code === 'config_changed') {
+    if (code === 'config_changed' || code === 'config_unknown') {
       clearTelemetry();
       clearDetails();
       clearHistory();
@@ -139,9 +139,9 @@ async function execute(callback: () => Promise<void>, refresh = false, context =
       errorContext.value = '';
       displayError.value = code;
       refreshError.value = '';
-      try { config.value = await request<Config>('config'); }
+      try { config.value = await requestConfig<Config>(); }
       catch (failure) {
-        config.value = { printers: [], selected: '' };
+        config.value = { revision: '', printers: [], selected: '' };
         detail.value = 'dashboard';
         refreshError.value = failure instanceof Error ? failure.message : 'unexpected';
       }
@@ -248,8 +248,8 @@ async function load(retry = false) {
   }
   await execute(async () => {
     if (!selected.value || retry) {
-      const current = await request<Config>('config');
-      if (current.selected !== config.value.selected) {
+      const current = await requestConfig<Config>();
+      if (current.revision !== config.value.revision) {
         clearHistory();
         clearTelemetry();
         clearDetails();
@@ -288,7 +288,14 @@ async function change(type: string, args: Record<string, unknown>, next: typeof 
   stopCamera();
   clearHistory();
   const changed = await execute(async () => {
-    config.value = await request<Config>(type, args);
+    try {
+      config.value = await requestConfig<Config>(type, { ...args, revision: config.value.revision });
+    } catch (error) {
+      if (error instanceof Error && ['timeout', 'no_host', 'unexpected'].includes(error.message)) {
+        throw new Error('config_unknown');
+      }
+      throw error;
+    }
     clearTelemetry();
     clearDetails();
     refreshError.value = '';
@@ -339,7 +346,7 @@ function openForm(printer?: Printer) {
 }
 
 function openSettings() {
-  if (locked.value) return;
+  if (locked.value || !config.value.revision) return;
   displayError.value = '';
   notice.value = '';
   form.value = defaultForm();
@@ -564,7 +571,7 @@ onBeforeUnmount(() => {
         <img class="mark" :src="mark" alt="" width="40" height="40">
         <h1>Creality Control</h1>
       </div>
-      <button type="button" class="quiet" :disabled="locked" @click="openSettings">
+      <button type="button" class="quiet" :disabled="locked || !config.revision" @click="openSettings">
         {{ t(detail === 'dashboard' ? 'settings' : 'dashboard') }}
       </button>
     </header>

@@ -594,7 +594,8 @@ class AgentTests(unittest.TestCase):
             FIRST: replace(first, id=FIRST, send_enabled=True),
             SECOND: replace(second, id=SECOND),
         }
-        Store(self.folder / "printers.json").save(devices, FIRST)
+        store = Store(self.folder / "printers.json")
+        store.save(devices, FIRST, store.page_revision)
 
     def test_verify_is_read_only_and_native_send_is_unavailable(self):
         with patch.object(
@@ -695,7 +696,7 @@ class AgentTests(unittest.TestCase):
 
         store = self.module.Store(self.folder / "printers.json")
         store.devices[FIRST] = replace(store.devices[FIRST], send_enabled=False)
-        store.save(store.devices, FIRST)
+        store.save(store.devices, FIRST, store.page_revision)
         with patch.object(self.module, "_probe", return_value=self.view):
             self.assertEqual(self.connect(), 0)
             self.assertEqual(

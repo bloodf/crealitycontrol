@@ -79,7 +79,7 @@ O painel funciona de forma independente. Se você só precisa do painel, mantenh
 Para usar a aba **Dispositivo** no OrcaSlicer 2.5.4, siga estas etapas.
 
 1. Antes de ativar os agentes, selecione uma cópia do perfil e abra **Conexão**. Em **Impressora Física**, preencha **Nome do host, IP ou URL** com o IPv4 privado e a porta salvos no plugin (`IP:porta`). Use a porta salva, em geral `9999` para Creality LAN ou `7125` para Moonraker. Salve a cópia. Pule esta etapa se a impressora já estiver vinculada a este agente.
-2. Em **Preferências**, abra **Desenvolvedor**. A opção **Usar agentes de impressora em vez de hosts de impressão** muda o envio para todas as impressoras, exceto as da Bambu Lab. Ative-a somente se quiser essa mudança.
+2. A opção **Preferências > Desenvolvedor > Recursos Experimentais > Usar agentes de impressora em vez de hosts de impressão** muda o envio para todas as impressoras, exceto as da Bambu Lab. Ative-a somente se quiser essa mudança.
 3. Edite a cópia no modo avançado. Em **Informações básicas**, na seção **Avançado**, abra **Agente de Impressora** e escolha **Creality Control LAN**. Salve a cópia.
 4. Selecione a impressora em **Dispositivo**. O OrcaSlicer pode mostrar o endereço no lugar do nome. Confira o IP e a porta no painel do plugin. Para desfazer o teste, volte ao perfil original e restaure a opção anterior em **Preferências**.
 
