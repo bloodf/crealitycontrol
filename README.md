@@ -6,12 +6,14 @@ Follow a print in OrcaSlicer using Creality LAN or a local Moonraker server. Che
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/crealitycontrol-hero-dark-en.png">
-  <img src="assets/readme/crealitycontrol-hero-light-en.png" alt="Creality K1 Max and the Creality Control dashboard with simulated data" width="100%">
+  <img src="assets/readme/crealitycontrol-hero-light-en.png" alt="Creality K1 Max and the Creality Control dashboard with sample data" width="100%">
 </picture>
 
 [Gallery](assets/orca-cloud) · [Editable Blender scene](assets/source/k1max.blend)
 
-**Creality Control 0.1.1** brings local printer monitoring and print controls to OrcaSlicer. Automated tests cover the dashboard, command confirmations and Spooler integration. [Share your experience](https://github.com/bloodf/crealitycontrol/issues) with your printer model and firmware version. The screenshots use sample data.
+Automated tests cover monitoring, command confirmations and Spooler integration. [Share your experience](https://github.com/bloodf/crealitycontrol/issues) with your printer model and firmware version. Omit addresses, credentials and personal files. Check the printer in person before enabling controls.
+
+[Install Creality Control on Orca Cloud](https://cloud.orcaslicer.com/p/5074c5e93708). In OrcaSlicer 2.5.4 or later, open **Plugins**, refresh the list and enable **Creality Control**.
 
 ## Build and test
 
@@ -31,7 +33,7 @@ npm --prefix ui run test:page
 
 In the OrcaSlicer plugin manager, choose **Install local plugin** and select `dist/crealitycontrol_any.whl`. Enable the plugin. Open **Creality Control**. The checksum is in `dist/SHA256SUMS`. The wheel includes the offline Vue page and third-party licenses. The plugin uses the Python standard library and the OrcaSlicer API at runtime.
 
-See the [validation checklist](docs/release.md) for the automated checks and steps to verify your setup.
+Automated tests exercise the printer protocols and OrcaSlicer bridge with simulated responses. See the [setup checklist](docs/release.md).
 
 ## Connect
 
@@ -112,7 +114,7 @@ Addresses and optional Moonraker API keys are saved in OrcaSlicer's private plug
 | <img src="https://raw.githubusercontent.com/bloodf/spooler/main/assets/orca-cloud/spooler-tile.png" alt="Spooler icon" width="40"> | 🧵 [Spooler](https://github.com/bloodf/spooler) | Your Spoolman stock inside OrcaSlicer, with what is left on each spool. | [Install](https://cloud.orcaslicer.com/p/50c35dcbd6f3) |
 | <img src="https://raw.githubusercontent.com/bloodf/kobracontrol/main/assets/orca-cloud/kobracontrol-tile.png" alt="Kobra Control icon" width="40"> | 🟣 [Kobra Control](https://github.com/bloodf/kobracontrol) | Run your Anycubic printer from OrcaSlicer, over your LAN or Anycubic Cloud. | [Install](https://cloud.orcaslicer.com/p/59c786285255) |
 | <img src="https://raw.githubusercontent.com/bloodf/u1control/main/assets/orca-cloud/u1control-tile.png" alt="U1 Control icon" width="40"> | 🔵 [U1 Control](https://github.com/bloodf/u1control) | Run the Snapmaker U1 from OrcaSlicer: toolheads, camera, files. | [Install](https://cloud.orcaslicer.com/p/55b8c347d443) |
-| <img src="https://raw.githubusercontent.com/bloodf/flashforgecontrol/main/assets/orca-cloud/flashforgecontrol-tile.png" alt="Flashforge Control icon" width="40"> | 🟠 [Flashforge Control](https://github.com/bloodf/flashforgecontrol) | Monitor Flashforge prints, temperatures and filament slots over LAN. | [Source](https://github.com/bloodf/flashforgecontrol/tree/main) |
+| <img src="https://raw.githubusercontent.com/bloodf/flashforgecontrol/main/assets/orca-cloud/flashforgecontrol-tile.png" alt="Flashforge Control icon" width="40"> | 🟠 [Flashforge Control](https://github.com/bloodf/flashforgecontrol) | Monitor Flashforge prints, temperatures and filament slots over LAN. | [Install](https://cloud.orcaslicer.com/p/56f58e9e5a45) |
 | <img src="assets/orca-cloud/crealitycontrol-tile.png" alt="Creality Control icon" width="40"> | 🟢 **Creality Control** · you are here | Follow Creality prints and check CFS slots on supported firmware. | |
 
 Each plugin works independently.

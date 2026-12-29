@@ -66,9 +66,9 @@ OrcaSlicer can switch printer presets without reconnecting the Device tab or ask
 
 If the spool or preset ID for a CFS position changes while a status waits in the UI queue, that slot uses Generic until the next status. Other valid slots keep their presets. If the profile file has changed and the worker has yet to read it, the agent holds back the queued status and refreshes it immediately on the worker.
 
-## Hardware limits
+## Slot identification
 
-Automated tests use published CFS samples and the real Spooler plugin. Positions follow the unit and slot numbers the printer reports. Creality Hi on Moonraker reports only PLA and PETG material codes, so other materials stay unconfirmed. Check the spool on the printer before slicing.
+Automated tests pair the Spooler plugin with simulated printers and published CFS samples. Positions follow the unit and slot numbers the printer reports. Creality Hi on Moonraker reports only PLA and PETG material codes, so other materials stay unconfirmed. Check the spool on the printer before slicing.
 
 ## Credits
 

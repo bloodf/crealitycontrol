@@ -1,15 +1,15 @@
 # Orca Cloud description
 
-Draft for the Creality Control listing. The pictures are hosted on the repository's default branch. See [the asset list](release.md) before publishing.
+Listing draft. Images use the default branch. See [release assets](release.md#artwork).
 
 ```markdown
-**Creality Control 0.1.1** includes automated tests for monitoring, print controls and Spooler integration. [Share feedback](https://github.com/bloodf/crealitycontrol/issues) with your printer model and firmware version.
-
 Follow a print in OrcaSlicer using Creality LAN or a local Moonraker server. Check the job, temperatures and, on compatible Creality firmware, the optional CFS.
+
+Automated tests cover monitoring, command confirmations and Spooler integration. [Share your experience](https://github.com/bloodf/crealitycontrol/issues) with your printer model and firmware version. Omit addresses, credentials and personal files. Check the printer in person before enabling controls.
 
 [Source and setup guide](https://github.com/bloodf/crealitycontrol)
 
-The images show simulated data and an illustration of the Creality K1 Max. Use a trusted local network because the connections are unencrypted.
+The images show sample data and an illustration of the Creality K1 Max. Use a trusted local network because the connections are unencrypted.
 
 ## Connect a printer
 
@@ -43,5 +43,5 @@ Controls start disabled. Choose **Allow print controls** in **Settings** to enab
 
 [Organizer](https://cloud.orcaslicer.com/p/5bf381fd42d4) · [Embedder](https://cloud.orcaslicer.com/p/58222d4f9e52) · [Print Calculator](https://cloud.orcaslicer.com/p/521c07cf6de2) · [Spooler](https://cloud.orcaslicer.com/p/50c35dcbd6f3) · [Kobra Control](https://cloud.orcaslicer.com/p/59c786285255) · [U1 Control](https://cloud.orcaslicer.com/p/55b8c347d443)
 
-Source · [Flashforge Control](https://github.com/bloodf/flashforgecontrol)
+[Flashforge Control](https://cloud.orcaslicer.com/p/56f58e9e5a45)
 ```

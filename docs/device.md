@@ -61,4 +61,4 @@ The host and printer must support the [documented paths and responses](compatibi
 | [Xanjip32/OpenPrintDeck](https://github.com/Xanjip32/OpenPrintDeck/tree/435822c4ae2f87dd2c333a41a43d95d02b14c400) | Queue and direct transfer | History is read-only. No queuing or restart. |
 | [deathstroke-co/ChromaSave](https://github.com/deathstroke-co/ChromaSave/tree/110ba578dfc2160eaa763c79f9abfccaf7af5930) | Multi-material post-processing | No modifications to print files. |
 
-The automated checks use simulated devices. Complete the [operator checklist](release.md) on a compatible OrcaSlicer build and printer before relying on these workflows.
+Follow the [operator checklist](release.md) to check your printer and OrcaSlicer build.

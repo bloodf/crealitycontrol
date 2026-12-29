@@ -6,12 +6,14 @@ Acompanhe a impressão no OrcaSlicer pela rede local, com Creality LAN ou Moonra
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/crealitycontrol-hero-dark-pt-BR.png">
-  <img src="assets/readme/crealitycontrol-hero-light-pt-BR.png" alt="Creality K1 Max e painel do Creality Control com dados simulados" width="100%">
+  <img src="assets/readme/crealitycontrol-hero-light-pt-BR.png" alt="Creality K1 Max e painel do Creality Control com dados de exemplo" width="100%">
 </picture>
 
 [Galeria](assets/orca-cloud) · [Cena editável do Blender](assets/source/k1max.blend)
 
-**Creality Control 0.1.1** permite acompanhar e controlar impressões pela rede local no OrcaSlicer. Testes automatizados cobrem o painel, a confirmação de comandos e a integração com o Spooler. [Conte como foi o uso](https://github.com/bloodf/crealitycontrol/issues) e informe o modelo da impressora e a versão do firmware. As imagens usam dados de exemplo.
+Os testes automatizados cobrem o monitoramento, a confirmação de comandos e a integração com o Spooler. [Conte como foi o uso](https://github.com/bloodf/crealitycontrol/issues) e informe o modelo e a versão do firmware. Omita endereços, credenciais e arquivos pessoais. Confira a impressora pessoalmente antes de ativar os comandos.
+
+[Instale o Creality Control pelo Orca Cloud](https://cloud.orcaslicer.com/p/5074c5e93708). No OrcaSlicer 2.5.4 ou posterior, abra **Plugins**, atualize a lista e ative o **Creality Control**.
 
 ## Como gerar e testar o plugin
 
@@ -31,7 +33,7 @@ npm --prefix ui run test:page
 
 No gerenciador de plugins do OrcaSlicer, escolha **Instalar plugin local** e selecione `dist/crealitycontrol_any.whl`. Ative o plugin e abra **Creality Control**. A soma de verificação fica em `dist/SHA256SUMS`. O pacote inclui a interface Vue e as licenças de terceiros. A execução usa a biblioteca padrão do Python e a API do OrcaSlicer.
 
-Consulte o [roteiro de validação](docs/release.md) para conhecer os testes automatizados e conferir sua configuração.
+Os testes automatizados exercitam os protocolos e a interface do OrcaSlicer com respostas simuladas. Consulte o [roteiro de configuração](docs/release.md).
 
 ## Conexão
 
@@ -48,7 +50,7 @@ Em **Configurações**, edite ou remova a impressora e escolha o idioma da pági
 | Creality LAN | Estado, arquivo, progresso, temperaturas do bico, da mesa e da câmara, código de erro e informações do CFS quando fornecidas pelo firmware. |
 | Moonraker | Estado, arquivo, progresso e temperaturas do bico e da mesa pelo Klipper. |
 
-Há relatos públicos do protocolo local na K1 e na K1 Max. K1C, K1 SE, Ender-3 V3, Hi e K2 dependem dos mesmos campos de WebSocket. A compatibilidade física ainda não foi confirmada. Alguns firmwares usam um protocolo diferente. O CFS pode aparecer pelo protocolo nativo ou pelo Moonraker com a extensão `box` do Klipper. Nesse segundo caso, a leitura reconhece somente os códigos de PLA e PETG da [captura pública da Creality Hi](docs/moonraker-cfs.md). A ilustração da K1 Max não indica suporte ao CFS.
+Há relatos públicos do protocolo local na K1 e na K1 Max. K1C, K1 SE, Ender-3 V3, Hi e K2 dependem dos mesmos campos de WebSocket. Confira se o firmware fornece os campos WebSocket descritos acima. Alguns firmwares usam um protocolo diferente. O CFS pode aparecer pelo protocolo nativo ou pelo Moonraker com a extensão `box` do Klipper. Nesse segundo caso, a leitura reconhece somente os códigos de PLA e PETG da [captura pública da Creality Hi](docs/moonraker-cfs.md). A ilustração da K1 Max não indica suporte ao CFS.
 
 - Consulte o tempo decorrido, as camadas, o diagnóstico e até 30 minutos de temperaturas. **Ler detalhes** consulta a identificação e o firmware.
 - **Término previsto** mostra o horário local durante a impressão quando a impressora informa o tempo restante. A data aparece se o trabalho terminar em outro dia.
@@ -111,7 +113,7 @@ Os dados ficam em `printers.json` no armazenamento privado do plugin, com permis
 | <img src="https://raw.githubusercontent.com/bloodf/spooler/main/assets/orca-cloud/spooler-tile.png" alt="Ícone do Spooler" width="40"> | 🧵 [Spooler](https://github.com/bloodf/spooler) | Seu estoque do Spoolman dentro do OrcaSlicer, com o que resta em cada bobina. | [Instalar](https://cloud.orcaslicer.com/p/50c35dcbd6f3) |
 | <img src="https://raw.githubusercontent.com/bloodf/kobracontrol/main/assets/orca-cloud/kobracontrol-tile.png" alt="Ícone do Kobra Control" width="40"> | 🟣 [Kobra Control](https://github.com/bloodf/kobracontrol) | Controle sua impressora Anycubic pelo OrcaSlicer, na rede local ou pela Anycubic Cloud. | [Instalar](https://cloud.orcaslicer.com/p/59c786285255) |
 | <img src="https://raw.githubusercontent.com/bloodf/u1control/main/assets/orca-cloud/u1control-tile.png" alt="Ícone do U1 Control" width="40"> | 🔵 [U1 Control](https://github.com/bloodf/u1control) | Controle a Snapmaker U1 pelo OrcaSlicer: cabeças, câmera, arquivos. | [Instalar](https://cloud.orcaslicer.com/p/55b8c347d443) |
-| <img src="https://raw.githubusercontent.com/bloodf/flashforgecontrol/main/assets/orca-cloud/flashforgecontrol-tile.png" alt="Ícone do Flashforge Control" width="40"> | 🟠 [Flashforge Control](https://github.com/bloodf/flashforgecontrol) | Acompanhe impressões, temperaturas e filamentos de uma Flashforge pela rede local. | [Código](https://github.com/bloodf/flashforgecontrol/tree/main) |
+| <img src="https://raw.githubusercontent.com/bloodf/flashforgecontrol/main/assets/orca-cloud/flashforgecontrol-tile.png" alt="Ícone do Flashforge Control" width="40"> | 🟠 [Flashforge Control](https://github.com/bloodf/flashforgecontrol) | Acompanhe impressões, temperaturas e filamentos de uma Flashforge pela rede local. | [Instalar](https://cloud.orcaslicer.com/p/56f58e9e5a45) |
 | <img src="assets/orca-cloud/crealitycontrol-tile.png" alt="Ícone do Creality Control" width="40"> | 🟢 **Creality Control** · você está aqui | Acompanhe impressões na Creality e confira o CFS em firmwares compatíveis. | |
 
 Cada plugin funciona sozinho.

@@ -11,7 +11,7 @@
 
 ## [0.1.0] - 2026-12-28
 
-**Initial version.** Use a trusted LAN and keep print controls disabled until you can check the printer in person.
+**Creality Control** monitors Creality LAN and Moonraker printers in OrcaSlicer. Automated tests cover monitoring and command confirmations. Use a trusted LAN and keep controls disabled until you can check the printer in person. [Send feedback](https://github.com/bloodf/crealitycontrol/issues).
 
 - Use the same new icon in the OrcaSlicer tab, the dashboard and the plugin gallery.
 - Monitor the current job and temperatures over Creality LAN or Moonraker. Check optional CFS slots against project filaments and read Spooler stock.
