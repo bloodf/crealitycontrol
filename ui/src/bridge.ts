@@ -35,3 +35,26 @@ export function request<T>(type: string, args: Record<string, unknown> = {}): Pr
     }
   });
 }
+
+export type Printer = { id: string; label: string; protocol: string; port: number; camera_port: number; has_key: boolean; enabled: boolean; send_enabled: boolean };
+export type Config = { revision: string; printers: Printer[]; selected: string };
+
+function validPrinter(p: Printer) {
+  return typeof p?.id === 'string' && !!p.id.trim() && typeof p.label === 'string' && !!p.label.trim()
+    && (p.protocol === 'native' || p.protocol === 'moonraker')
+    && Number.isInteger(p.port) && p.port > 0 && p.port <= 65535
+    && Number.isInteger(p.camera_port) && p.camera_port >= 0 && p.camera_port <= 65535
+    && typeof p.has_key === 'boolean' && typeof p.enabled === 'boolean'
+    && typeof p.send_enabled === 'boolean' && (!p.send_enabled || p.protocol === 'moonraker');
+}
+
+export async function requestConfig(type = 'config', args = {}) {
+  const result = await request<Config>(type, args);
+  if (typeof result?.revision !== 'string' || !result.revision.trim()
+      || !Array.isArray(result.printers) || !result.printers.every(validPrinter)) throw new Error('unexpected');
+  const ids = new Set(result.printers.map(p => p.id));
+  if (ids.size !== result.printers.length || (ids.size ? !ids.has(result.selected) : result.selected !== '')) {
+    throw new Error('unexpected');
+  }
+  return result;
+}

@@ -1,8 +1,17 @@
 # Changelog
 
+## [0.1.1] - 2026-12-28
+
+- Protect saved printers across windows with a file lock and a revision check. If settings changed, reload them and ask the operator to repeat the change.
+- Recheck the saved printer and permission before preparing and sending a command. Removing the printer or revoking permission invalidates pending confirmations.
+- Keep the Generic filament profile when the installed preset reports a different `filament_id` from Spooler, including for the selected preset.
+- Explain why printer names must be unique across all OrcaSlicer windows and plugins. Remind operators to check the target printer before enabling controls or transfers.
+- Show the sample age and clear the connection indicator, live temperatures, CFS positions and print actions when the page is hidden or a reading reaches 30 seconds. File list errors leave status updates running.
+- Dismiss pending confirmations when the page is hidden, including preparations that finish after the page is visible again.
+
 ## [0.1.0] - 2026-12-28
 
-**First experimental preview.** Tests use simulated printers and a simulated OrcaSlicer host. Installation in OrcaSlicer and operation on real printers remain unverified. Use a trusted LAN and keep print controls disabled until you can check the printer in person.
+**Creality Control** monitors Creality LAN and Moonraker printers in OrcaSlicer. Automated tests cover monitoring and command confirmations. Use a trusted LAN and keep controls disabled until you can check the printer in person. [Send feedback](https://github.com/bloodf/crealitycontrol/issues).
 
 - Use the same new icon in the OrcaSlicer tab, the dashboard and the plugin gallery.
 - Monitor the current job and temperatures over Creality LAN or Moonraker. Check optional CFS slots against project filaments and read Spooler stock.

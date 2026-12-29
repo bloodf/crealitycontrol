@@ -58,7 +58,8 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(stored_permissions(), {"threading": True, "network": []})
             for flag in (False, True):
                 device = replace(self.printer, send_enabled=flag)
-                Store(path).save({device.id: device}, device.id)
+                store = Store(path)
+                store.save({device.id: device}, device.id, store.page_revision)
                 grants = stored_permissions().get("fs_read", [])
                 if flag:
                     self.assertTrue(grants)

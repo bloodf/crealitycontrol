@@ -1,14 +1,14 @@
 # Release, validation and artwork
 
-Version 0.1.0 is an experimental preview. The tests simulate printers and the OrcaSlicer host. They do not establish hardware compatibility.
+Automated tests cover simulated printer and host responses. Record hardware results separately by model and firmware.
 
 ## First release and registration
 
-1. Review the [build and tests](../README.md#build-and-test) on the intended commit. Run `sh scripts/check-privacy.sh`, `python3 scripts/check_release.py v0.1.0` and `(cd dist && sha256sum -c SHA256SUMS)` after building. Check the [listing draft](orca-cloud-description.md) and [artwork](#artwork).
-2. For a new listing leave the Actions variable `ORCA_CLOUD_PUBLISH_URL` unset. Publish the GitHub release for the reviewed tag `v0.1.0` with the experimental warning and notes from [CHANGELOG.md](../CHANGELOG.md). A tag push or draft alone cannot trigger publication.
+1. Review the [build and tests](../README.md#build-and-test) on the intended commit. Run `sh scripts/check-privacy.sh`, `python3 scripts/check_release.py v0.1.1` and `(cd dist && sha256sum -c SHA256SUMS)` after building. Check the [listing draft](orca-cloud-description.md) and [artwork](#artwork).
+2. For a new listing leave the Actions variable `ORCA_CLOUD_PUBLISH_URL` unset. Publish the GitHub release for the reviewed tag `v0.1.1` with the notes from [CHANGELOG.md](../CHANGELOG.md). A tag push or draft alone cannot trigger publication.
 3. Wait for **Publish release**. It runs CI, attests `crealitycontrol_any.whl` and attaches it and `SHA256SUMS` to GitHub. The first run explicitly skips Orca Cloud without a connected listing. Download both files into one folder and run `sha256sum -c SHA256SUMS` and `gh attestation verify crealitycontrol_any.whl -R bloodf/crealitycontrol`.
-4. In the owner's account, open [Plugins > Shared > +](https://cloud.orcaslicer.com/wiki/#plugins-create-a-plugin). Upload the verified `crealitycontrol_any.whl` and enter `0.1.0`. Use the English listing text, the tile PNG and release notes. Review the minimum OrcaSlicer version and visibility. **Create plugin** publishes immediately. **Public plugin** controls discovery in Plugin Hub.
-5. Open [Edit plugin > GitHub publishing](https://cloud.orcaslicer.com/wiki/#publish-from-github), connect `bloodf/crealitycontrol` and copy **Release workflow URL for this plugin** into the repository Actions variable `ORCA_CLOUD_PUBLISH_URL`. Use the full plugin-specific URL under `https://api.orcaslicer.com/api/v1/plugin-publish/plugins/`. The old generic endpoint cannot establish a new connection. Do not replay 0.1.0 after registering it.
+4. In the owner's account, open [Plugins > Shared > +](https://cloud.orcaslicer.com/wiki/#plugins-create-a-plugin). Upload the verified `crealitycontrol_any.whl` and enter `0.1.1`. Use the English listing text, the tile PNG and the release notes. Review the minimum OrcaSlicer version and visibility. **Create plugin** publishes immediately. **Public plugin** controls discovery in Plugin Hub.
+5. Open [Edit plugin > GitHub publishing](https://cloud.orcaslicer.com/wiki/#publish-from-github), connect `bloodf/crealitycontrol` and copy **Release workflow URL for this plugin** into the repository Actions variable `ORCA_CLOUD_PUBLISH_URL`. Use the full plugin-specific URL under `https://api.orcaslicer.com/api/v1/plugin-publish/plugins/`. The old generic endpoint cannot establish a new connection. Do not replay 0.1.1 after registering it.
 
 ## Later releases
 
@@ -23,7 +23,7 @@ Publishing a GitHub release, including a published pre-release, triggers the wor
 3. With permission from the operator, connect a test printer on a trusted local network. Decline the first permission prompt and verify recovery. Check that a different saved printer cannot inherit controls or stale data.
 4. Check native LAN and Moonraker separately on compatible equipment. Compare the job and temperatures to the printer. Test optional CFS data and manual JPEG capture only where supported. Verify that recovery, missing job identity and a changed job prevent unsafe resume requests.
 5. Use an operator-approved, disposable print. Keep controls off until ready. Dismiss a confirmation and let another expire after 20 seconds. Neither should send a command. Verify pause and resume on the intended print. Only test cancellation when explicitly permitted. Check the printer after a lost response before doing anything else.
-6. Record model, firmware, OS, OrcaSlicer version, plugin commit and results. Remove addresses, credentials, identifiers, personal filenames and camera images from public reports. A simulated test run cannot confirm hardware behavior.
+6. Record model, firmware, OS, OrcaSlicer version, plugin commit and results. Remove addresses, credentials, identifiers, personal filenames and camera images from public reports. Label each result as simulated or observed on hardware.
 
 ## Integration checks
 
@@ -40,7 +40,7 @@ Publishing a GitHub release, including a published pre-release, triggers the wor
 
 ## Artwork
 
-The Creality K1 Max is an original Blender illustration based on the printer's appearance. It does not demonstrate hardware compatibility. Product and company names identify the depicted equipment. No endorsement is implied.
+The Creality K1 Max is an original Blender illustration based on the printer's appearance. The illustration identifies the model shown. Product and company names identify the depicted equipment. No endorsement is implied.
 
 | File relative to `assets/` | Use | Size |
 |---|---|---|

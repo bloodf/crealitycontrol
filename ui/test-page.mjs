@@ -63,7 +63,19 @@ try {
     let deferredCamera;
     let deferHistory = false;
     let deferredHistory;
+    let deferType, deferred;
+    let revision = 0;
+    let host = '192.168.2.100';
     window.testBridge = {
+      defer(type) { deferType = type; },
+      release() { deferred(); deferred = undefined; },
+      renameOther() { second.label = 'Changed elsewhere'; revision++; },
+      replaceTarget(label, address) {
+        host = address;
+        Object.assign(second, { label, enabled: false, send_enabled: false });
+        revision++;
+      },
+      target() { return { ...second, host, revision: String(revision) }; },
       offline(value) { offline = value; },
       restart() { elapsed = 1; },
       timing(value, seconds) { state = value; remaining = seconds; },
@@ -88,17 +100,22 @@ try {
       onMessage(callback) { receive = callback; },
       postMessage({ type, id, args }) {
         attempts.push({ type, args });
-        const config = () => ({ printers: devices, selected });
+        const mutation = ['save', 'remove', 'select', 'controls', 'send_settings'].includes(type);
+        const config = () => ({ printers: devices, selected, revision: String(revision) });
         const printer = devices.find(device => device.id === args.device);
         let result;
         let error = failures.get(type);
         failures.delete(type);
+        if (mutation && !error) {
+          if (args.revision !== String(revision)) error = 'config_changed';
+          else revision++;
+        }
         if (!error) switch (type) {
           case 'config': result = config(); break;
           case 'save':
             if (args.device) Object.assign(printer, { label: args.label });
             else {
-              devices.push({ id: 'one', label: args.label, protocol: 'native', port: 9999, camera_port: 8080, has_key: false, enabled: false }, second);
+              devices.push({ id: 'one', label: args.label, protocol: 'native', port: 9999, camera_port: 8080, has_key: false, enabled: false, send_enabled: false }, second);
               selected = 'one';
             }
             result = config();
@@ -169,8 +186,20 @@ try {
           case 'remove': devices.splice(devices.indexOf(printer), 1); selected = devices[0]?.id ?? ''; result = config(); break;
           default: throw Error('unexpected bridge request');
         }
+        if (error === 'disconnect') throw Error('disconnected');
+        if (['partial', 'badPrinter', 'badSelection', 'duplicate'].includes(error)) {
+          result = structuredClone(config());
+          if (error === 'partial') result = { revision: String(revision) };
+          if (error === 'badPrinter') result.printers[0].enabled = 'false';
+          if (error === 'badSelection') result.selected = 'missing';
+          if (error === 'duplicate') result.printers.push(result.printers[0]);
+          error = undefined;
+        }
         const reply = () => receive(structuredClone({ type: 'reply', id, result, error }));
-        if (type === 'live' && deferLive) {
+        if (type === deferType) {
+          deferType = undefined;
+          deferred = reply;
+        } else if (type === 'live' && deferLive) {
           deferLive = false;
           deferredLive = reply;
         } else if (type === 'camera' && deferCamera) {
@@ -242,6 +271,7 @@ try {
   await page.waitForFunction(() => document.documentElement.dataset.orcaUiTheme === 'dark');
   assert.equal(await page.locator('html').getAttribute('data-orca-ui-accent'), 'teal');
   await button('Add printer').click();
+  await page.getByText(/unique printer name across all OrcaSlicer windows and plugins/).waitFor();
   await page.getByLabel('Printer name').fill('Bench printer');
   await page.getByLabel('Local IPv4 address').fill('192.168.2.100');
   await button('Save printer').click();
@@ -371,6 +401,7 @@ try {
   const controls = page.getByRole('checkbox', { name: /Allow print controls/ });
   const sendSetting = page.getByRole('checkbox', { name: /Allow G-code transfer/ });
   assert.equal(await sendSetting.count(), 0);
+  await page.getByText(/firmware.*Verify the target printer before enabling controls or file transfer/).waitFor();
   await fail('controls', 'storage');
   await controls.click();
   await page.getByRole('alert').waitFor();
@@ -402,6 +433,78 @@ try {
   await page.getByRole('alert').getByText('Confirmation expired', { exact: false }).waitFor();
   assert.equal(await count('dismiss'), 2);
   assert.equal(await count('run'), 0);
+
+  const noCurrentSample = async () => {
+    assert.equal(await page.locator('.connected, .cfs, .external, .trend').count(), 0);
+    assert.doesNotMatch(await page.locator('.temps').textContent(), /°C/);
+    assert.equal(await button('Pause print').count(), 0);
+    assert.ok(await button('Capture snapshot').isDisabled());
+    assert.equal(await finish.count(), 0);
+  };
+  await button('Pause print').click();
+  await dialog.waitFor();
+  await page.evaluate(() => window.testBridge.hidden(true));
+  await dialog.waitFor({ state: 'hidden' });
+  await noCurrentSample();
+  assert.equal(await count('dismiss'), 3);
+  await page.evaluate(() => window.testBridge.hidden(false));
+  await page.clock.runFor(5_020);
+  await button('Pause print').waitFor();
+  assert.equal(await dialog.count(), 0);
+
+  // A reply from a hidden generation cannot open a dialog, even after showing again.
+  for (const showBeforeReply of [false, true]) {
+    const before = await count('dismiss');
+    await page.evaluate(() => window.testBridge.defer('prepare'));
+    await button('Pause print').click();
+    await page.evaluate(show => {
+      window.testBridge.hidden(true);
+      if (show) window.testBridge.hidden(false);
+      window.testBridge.release();
+    }, showBeforeReply);
+    await page.waitForFunction(n => window.testBridge.count('dismiss') === n + 1, before);
+    if (!showBeforeReply) await page.evaluate(() => window.testBridge.hidden(false));
+    await page.clock.runFor(5_020);
+    await button('Pause print').waitFor();
+    assert.equal(await dialog.count(), 0);
+    assert.equal(await count('run'), 0);
+  }
+
+  // A late status from a previous visibility cycle must not restore old actions.
+  const beforeDelayedStatus = await count('status');
+  await page.evaluate(() => window.testBridge.defer('status'));
+  await page.clock.runFor(5_020);
+  assert.equal(await count('status'), beforeDelayedStatus + 1);
+  await page.evaluate(() => {
+    window.testBridge.hidden(true);
+    window.testBridge.hidden(false);
+    window.testBridge.release();
+  });
+  await noCurrentSample();
+  await page.clock.runFor(5_020);
+  await button('Pause print').waitFor();
+
+  await fail('files', 'offline');
+  await button('Load files').click();
+  await page.getByRole('alert').getByText(/Printer files · Printer did not answer/).waitFor();
+  const beforePoll = await count('status');
+  await page.clock.runFor(5_020);
+  assert.ok(await count('status') > beforePoll);
+  assert.equal(await page.locator('.connected').count(), 1);
+  assert.ok(await button('Pause print').isEnabled());
+  await page.locator('.connection small').getByText(/Sample age/).waitFor();
+
+  // Simulate a suspended clock while a secondary request prevents polling.
+  await page.evaluate(() => window.testBridge.defer('files'));
+  await button('Load files').click();
+  await page.clock.setSystemTime(await page.evaluate(() => Date.now() + 31_000));
+  await page.clock.runFor(1_100);
+  await noCurrentSample();
+  await page.getByText(/Outdated reading/).waitFor();
+  assert.match(await page.locator('.connection small').textContent(), /Sample age · 3[1-9]/);
+  await page.evaluate(() => window.testBridge.release());
+  await page.clock.runFor(5_020);
+  await button('Pause print').waitFor();
 
   await fail('run', 'job_changed');
   await button('Cancel print').click();
@@ -571,13 +674,93 @@ try {
   await button('Settings').click();
   await sendSetting.waitFor();
   await page.getByText(/restart OrcaSlicer to authorize reading sliced files/).waitFor();
+  // A delayed conflict must not leave a second click available on the old target.
+  const target = () => page.evaluate(() => window.testBridge.target());
+  const review = button('I reviewed the printer settings');
+  async function finishReview() {
+    await review.waitFor();
+    await review.dispatchEvent('click', { detail: 2 });
+    assert(await controls.isDisabled() && await sendSetting.isDisabled());
+    assert(await button('Edit printer').first().isDisabled() && await button('Add printer').isDisabled());
+    await review.click();
+    assert(await controls.isEnabled() && await sendSetting.isEnabled());
+  }
+  for (const type of ['controls', 'send_settings']) {
+    const label = 'Fast replacement ' + type;
+    const writes = await count('controls') + await count('send_settings');
+    await page.evaluate(label => window.testBridge.replaceTarget(label, '192.168.2.110'), label);
+    await (type === 'controls' ? controls : sendSetting).dblclick({ delay: 50 });
+    await page.locator('.saved').getByText(label, { exact: true }).waitFor();
+    await finishReview();
+    assert.equal(await count('controls') + await count('send_settings'), writes + 1);
+    assert.equal((await target()).enabled || (await target()).send_enabled, false);
+  }
+  for (const [index, type] of ['controls', 'send_settings', 'save'].entries()) {
+    const shown = await target();
+    const label = 'Replacement ' + index;
+    const host = '192.168.2.' + (101 + index);
+    const reads = await count('config');
+    const writes = await count(type);
+    if (type === 'save') {
+      await button('Edit printer').nth(1).click();
+      await page.getByLabel('Printer name').fill('Stale edit');
+    }
+    await page.evaluate(([type, label, host]) => {
+      window.testBridge.replaceTarget(label, host);
+      window.testBridge.defer(type);
+    }, [type, label, host]);
+    if (type === 'controls') await fail('config', 'busy');
+    if (type === 'save') await button('Save printer').click();
+    else await (type === 'controls' ? controls : sendSetting).dblclick({ delay: 50 });
+    assert.equal((await last(type)).revision, shown.revision);
+    await page.clock.runFor(20_250);
+    assert.equal(await count('config'), reads + 1);
+    if (type === 'controls') {
+      assert.equal(await button('Settings').isDisabled(), true);
+      assert.equal(await controls.count(), 0);
+      await page.evaluate(() => window.testBridge.release());
+      assert.equal(await button('Settings').isDisabled(), true);
+      await button('Refresh').click();
+    } else if (type === 'send_settings') {
+      await page.evaluate(() => window.testBridge.release());
+    } // Drop the save reply entirely.
+    await page.locator('.saved').getByText(label, { exact: true }).waitFor();
+    assert.equal(await button('Save printer').count(), 0);
+    assert.equal(await controls.isChecked(), false);
+    assert.equal(await sendSetting.isChecked(), false);
+    assert.equal(await count(type), writes + 1);
+    assert.deepEqual(await target(), { ...shown, host, label, revision: String(Number(shown.revision) + 1) });
+    await finishReview();
+    console.log(type, 'timeout: replaced target, no replay, both permissions off');
+  }
+  await page.evaluate(() => window.testBridge.defer('controls'));
+  await fail('controls', 'unexpected');
+  await fail('config', 'partial');
+  await controls.click();
+  await page.clock.runFor(20_250);
+  await button('Refresh').waitFor();
+  assert(await button('Settings').isDisabled());
+  assert.equal(await controls.count(), 0);
+  await page.evaluate(() => window.testBridge.release());
+  await button('Refresh').click();
+  await finishReview();
+  for (const failure of ['unexpected', 'disconnect', 'partial', 'badPrinter', 'badSelection', 'duplicate']) {
+    const beforeUnknown = await count('config');
+    await fail('controls', failure);
+    await controls.click();
+    await page.getByRole('alert').getByText(/change could not be confirmed/).waitFor();
+    assert.equal(await count('config'), beforeUnknown + 1);
+    assert.equal(await controls.isChecked(), false);
+    await finishReview();
+  }
+  const reviewed = await target();
   await fail('send_settings', 'storage');
   await sendSetting.click();
   await page.getByRole('alert').waitFor();
   assert.equal(await sendSetting.isChecked(), false);
   await sendSetting.click();
-  await page.waitForFunction(() => !!document.querySelector('[aria-describedby="send-help"]:checked'));
-  assert.deepEqual(await last('send_settings'), { device: 'two', enabled: true });
+  await page.waitForFunction(() => !!document.querySelector('[aria-describedby~="send-help"]:checked'));
+  assert.deepEqual(await last('send_settings'), { device: 'two', enabled: true, revision: reviewed.revision });
   assert.equal(await controls.isChecked(), false);
   await button('Overview').click();
   await select.selectOption('one');
@@ -600,6 +783,17 @@ try {
   await page.getByRole('alert').waitFor();
   assert.equal(await key.inputValue(), '');
   await button('Back').click();
+  await button('Edit printer').nth(1).click();
+  await page.evaluate(() => window.testBridge.renameOther());
+  await fail('save', 'config_changed');
+  const beforeConflict = await count('config');
+  const beforeSave = await count('save');
+  await button('Save printer').click();
+  await page.getByRole('alert').getByText(/changed in another window.*repeat your change/).waitFor();
+  await page.getByText('Changed elsewhere', { exact: true }).waitFor();
+  assert.equal(await count('config'), beforeConflict + 1);
+  assert.equal(await count('save'), beforeSave + 1);
+  assert.equal(await key.count(), 0);
 
   await page.setViewportSize({ width: 320, height: 720 });
   await page.evaluate(() => document.documentElement.style.setProperty('--orca-bg', 'rgb(245 248 247)'));
@@ -607,6 +801,9 @@ try {
   await page.waitForFunction(() => document.documentElement.dataset.orcaUiTheme === 'light');
   assert.equal(await noOverflow(), true);
   await page.getByLabel('Language').selectOption('pt-BR');
+  await page.getByText(/em todas as janelas e plugins do OrcaSlicer/).waitFor();
+  await page.getByText(/firmware.*Confira a impressora de destino antes de ativar os comandos ou o envio/).waitFor();
+  await button('Revisei as configurações da impressora').click();
   await button('Visão geral').click();
   await page.getByText('Trabalho atual', { exact: true }).waitFor();
   await page.getByText('Unidade CFS 1', { exact: true }).waitFor();
@@ -663,7 +860,7 @@ try {
   assert.equal(await noOverflow(), true);
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
-  console.log('Offline Chrome passed. Verified en and pt-BR, dark/light at 320 px, command and setting rollbacks, read-only history, details and project filaments, Spooler spools by CFS position with one-line grams and slot titles at 920, 360 and 320 px, 3:1 swatch outlines in both themes, and opt-in camera lifetime.');
+  console.log('Offline Chrome passed. Verified en and pt-BR, dark/light at 320 px, configuration conflicts, hidden confirmations, sample expiry, file errors, command and setting rollbacks, read-only history, details and project filaments, Spooler spools by CFS position with one-line grams and slot titles at 920, 360 and 320 px, 3:1 swatch outlines in both themes, and opt-in camera lifetime.');
 } finally {
   await browser.close();
 }

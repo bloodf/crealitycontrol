@@ -288,6 +288,7 @@ def _compatible_spooler_ids(candidates, context):
                 and preset.is_compatible
                 and not preset.config_value("inherits")
                 and preset.config_value("compatible_printers") in scopes
+                and preset.config_value("filament_id") in (None, value)
             ):
                 ids[place] = value
         except (AttributeError, RuntimeError, TypeError, ValueError):

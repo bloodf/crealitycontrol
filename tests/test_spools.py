@@ -6,7 +6,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from crealitycontrol import agent, mesh, spools
 from crealitycontrol.control import Device
@@ -603,6 +603,28 @@ class SpoolsTests(unittest.TestCase):
             self.assertEqual(agent._compatible_spooler_ids(candidates, context), {})
             del filaments.get_selected_preset_name
             self.assertEqual(agent._compatible_spooler_ids(candidates, context), {})
+
+    def test_installed_filament_id_must_agree_even_for_selected_preset(self):
+        context = ("K2", "0.4", "Workshop", "K2 0.4")
+        name, fid = "_local/spooler/PLA", "SPL0000000001"
+        candidates = {(0, 0): (name, fid, 1)}
+        fields = {"compatible_printers": context[-1]}
+        preset = SimpleNamespace(name=name, is_compatible=True, config_value=fields.get)
+        filaments = SimpleNamespace()
+        bundle = SimpleNamespace(filaments=filaments)
+        host = SimpleNamespace(host=SimpleNamespace(preset_bundle=lambda: bundle))
+        with patch.object(agent, "orca", host):
+            for selected in (False, True):
+                filaments.get_selected_preset_name = Mock(return_value=name if selected else "")
+                filaments.get_selected_preset = Mock(return_value=preset if selected else None)
+                filaments.find_preset = Mock(return_value=None if selected else preset)
+                for installed in (None, fid, "SPL0000000002", ""):
+                    with self.subTest(selected=selected, installed=installed):
+                        fields["filament_id"] = installed
+                        ids = agent._compatible_spooler_ids(candidates, context)
+                        trays = agent._ams(device(), native_fixture("k2pro_box_sample.json"), ids)
+                        expected = fid if installed in (None, fid) else "OFesA6rF"
+                        self.assertEqual(trays["ams"][0]["tray"][0]["tray_info_idx"], expected)
 
     def write_profiles(self, temp, doc):
         data = Path(temp)

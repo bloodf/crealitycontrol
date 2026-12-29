@@ -1,5 +1,6 @@
 """Private configuration and the one-use confirmation lifecycle."""
 
+import hmac
 import ipaddress
 import json
 import os
@@ -8,6 +9,7 @@ import secrets
 import socket
 import tempfile
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, replace
 from threading import Event
 
@@ -18,6 +20,7 @@ from .spools import location_key
 LAN = tuple(
     map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 )
+_REVISION_KEY = secrets.token_bytes(32)
 MAX_DEVICES = 24
 MAX_CONFIG_BYTES = 64 * 1024
 CONFIRM_SECONDS = 20
@@ -135,6 +138,7 @@ class Store:
         self.path = path
         self.devices = {}
         self.selected = ""
+        self.revision = None
         if path is None:
             return
         try:
@@ -147,6 +151,8 @@ class Store:
         try:
             if len(data) > MAX_CONFIG_BYTES:
                 raise ValueError()
+            # Compare the complete file, including legacy records without a revision.
+            self.revision = data
             data = json.loads(data)
             records = data["devices"]
             if (
@@ -202,23 +208,68 @@ class Store:
         ) as exc:
             raise Fault("storage") from exc
 
-    def save(self, devices, selected):
+    @property
+    def page_revision(self):
+        # Keep private file contents opaque even for predictable legacy records.
+        return hmac.digest(_REVISION_KEY, self.revision or b"", "sha256").hex()
+
+    def refresh(self):
+        current = Store(self.path)
+        if current.revision != self.revision:
+            self.devices, self.selected = current.devices, current.selected
+            self.revision = current.revision
+            return True
+        return False
+
+    def verify(self):
+        if self.refresh():
+            raise Fault("config_changed")
+
+    @contextmanager
+    def locked(self):
         if self.path is None:
             raise Fault("storage")
+        # Lock a stable sibling. Replacing printers.json changes its inode.
+        with ExitStack() as stack:
+            try:
+                lock = stack.enter_context(self.path.with_suffix(".lock").open("a+b"))
+                if os.name == "nt":
+                    import msvcrt
+
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+            except OSError as exc:
+                raise Fault("storage") from exc
+            self.verify()
+            yield
+
+    def save(self, devices, selected, revision):
+        with self.locked():
+            if revision != self.page_revision:
+                raise Fault("config_changed")
+            self._write(devices, selected)
+
+    def _write(self, devices, selected):
+        # A revoke followed by re-enabling the same device still invalidates receipts.
+        data = json.dumps(
+            {
+                "schema": 1,
+                "revision": secrets.token_hex(16),
+                "devices": [asdict(device) for device in devices.values()],
+                "selected": selected,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
         temp_path = None
         try:
             fd, temp_path = tempfile.mkstemp(prefix=".printers-", dir=self.path.parent)
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump(
-                    {
-                        "schema": 1,
-                        "devices": [asdict(device) for device in devices.values()],
-                        "selected": selected,
-                    },
-                    stream,
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temp_path, self.path)
@@ -232,9 +283,11 @@ class Store:
                 except OSError:
                     pass
         self.devices, self.selected = devices, selected
+        self.revision = data
 
     def public(self):
         return {
+            "revision": self.page_revision,
             "printers": [device.public() for device in self.devices.values()],
             "selected": self.selected,
         }
@@ -289,7 +342,9 @@ class Control:
                 == (other.host, other.protocol, other.port)
             ):
                 raise Fault("duplicate_printer")
-        self.store.save({**existing, device.id: device}, device.id)
+        self.store.save(
+            {**existing, device.id: device}, device.id, args.get("revision")
+        )
 
     def read_extra(self, device, kind, args):
         """Run optional reads without delaying status or printer controls."""
@@ -310,7 +365,19 @@ class Control:
     def handle(self, kind, args):
         if self.closed.is_set():
             raise Fault("closed")
+        try:
+            return self._handle(kind, args)
+        except Fault as exc:
+            if str(exc) in ("config_changed", "storage"):
+                self.confirmation = None
+                self.listed_paths.clear()
+            raise
+
+    def _handle(self, kind, args):
         if kind == "config":
+            if self.store.refresh():
+                self.confirmation = None
+                self.listed_paths.clear()
             return self.store.public()
         if kind in ("select", "remove", "save", "controls", "send_settings", "dismiss"):
             self.confirmation = None
@@ -339,9 +406,11 @@ class Control:
                     devices[device.id] = replace(device, send_enabled=enabled)
                 else:
                     devices[device.id] = replace(device, enabled=enabled)
-            self.store.save(devices, selected)
+            self.store.save(devices, selected, args.get("revision"))
             return self.store.public()
 
+        if kind in ("status", "prepare", "run"):
+            self.store.verify()
         device = self._selected(args)
         if kind == "status":
             try:
@@ -384,6 +453,7 @@ class Control:
             if not device.enabled:
                 raise Fault("controls_off")
             view = self.printer.sample(device)
+            self.store.verify()
             if self.closed.is_set() or self.revoked.is_set():
                 raise Fault("confirmation")
             if action not in view["actions"] or view["job_id"] is None:
@@ -418,6 +488,8 @@ class Control:
                 raise Fault("confirmation")
 
             def authorize(view):
+                # Keep the lock from the final check through dispatch, after the LAN read.
+                dispatch.enter_context(self.store.locked())
                 if (
                     self.closed.is_set()
                     or self.revoked.is_set()
@@ -441,6 +513,7 @@ class Control:
                     ):
                         raise Fault("job_changed")
 
-            self.printer.sample(device, authorize, receipt.action)
+            with ExitStack() as dispatch:
+                self.printer.sample(device, authorize, receipt.action)
             return {}
         raise Fault("unknown_request")
