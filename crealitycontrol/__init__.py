@@ -164,8 +164,10 @@ class PageBridge:
                 and args.get("retry") is True
             ):
                 if kind == "save":
-                    # Do not ask for access to a replacement already known to this worker.
-                    if args.get("revision") != self.control.store.page_revision:
+                    # Refresh before the host prompt. Store.save still checks under lock.
+                    current = self.control.handle("config", {})
+                    if args.get("revision") != current["revision"]:
+                        spools.publish(self.control.store.devices)
                         raise Fault("config_changed")
                     prior = self.control._device(args) if args.get("device") else None
                     device = Device.create(args, prior)

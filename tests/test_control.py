@@ -376,6 +376,22 @@ class Tests(unittest.TestCase):
         )
         self.assertTrue(updated["printers"][0]["enabled"])
 
+    def test_stale_edit_checks_disk_before_host_prompt(self):
+        other = Control(Store(self.path))
+        current = mutate(other, "save", {
+            "device": self.id, "label": "Replacement", "host": "192.168.2.101",
+        })
+        before = self.path.read_bytes()
+        replies = Queue()
+        bridge = PageBridge(replies.put, self.control)
+        edit = {"device": self.id, "label": "Old edit", "revision": self.saved["revision"]}
+        with patch.object(Device, "ask_access") as ask:
+            bridge.receive({"id": 1, "type": "save", "args": edit})
+            self.assertEqual(replies.get(timeout=3)["error"], "config_changed")
+            ask.assert_not_called()
+        self.assertEqual(self.store.public(), current)
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_stale_selection_reloads_without_restoring_removed_printer(self):
         other = Control(Store(self.path))
         mutate(other, "remove", {"device": self.id})

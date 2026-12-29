@@ -115,7 +115,7 @@ try {
           case 'save':
             if (args.device) Object.assign(printer, { label: args.label });
             else {
-              devices.push({ id: 'one', label: args.label, protocol: 'native', port: 9999, camera_port: 8080, has_key: false, enabled: false }, second);
+              devices.push({ id: 'one', label: args.label, protocol: 'native', port: 9999, camera_port: 8080, has_key: false, enabled: false, send_enabled: false }, second);
               selected = 'one';
             }
             result = config();
@@ -185,6 +185,15 @@ try {
           case 'dismiss': pending = undefined; result = {}; break;
           case 'remove': devices.splice(devices.indexOf(printer), 1); selected = devices[0]?.id ?? ''; result = config(); break;
           default: throw Error('unexpected bridge request');
+        }
+        if (error === 'disconnect') throw Error('disconnected');
+        if (['partial', 'badPrinter', 'badSelection', 'duplicate'].includes(error)) {
+          result = structuredClone(config());
+          if (error === 'partial') result = { revision: String(revision) };
+          if (error === 'badPrinter') result.printers[0].enabled = 'false';
+          if (error === 'badSelection') result.selected = 'missing';
+          if (error === 'duplicate') result.printers.push(result.printers[0]);
+          error = undefined;
         }
         const reply = () => receive(structuredClone({ type: 'reply', id, result, error }));
         if (type === deferType) {
@@ -667,6 +676,25 @@ try {
   await page.getByText(/restart OrcaSlicer to authorize reading sliced files/).waitFor();
   // A delayed conflict must not leave a second click available on the old target.
   const target = () => page.evaluate(() => window.testBridge.target());
+  const review = button('I reviewed the printer settings');
+  async function finishReview() {
+    await review.waitFor();
+    await review.dispatchEvent('click', { detail: 2 });
+    assert(await controls.isDisabled() && await sendSetting.isDisabled());
+    assert(await button('Edit printer').first().isDisabled() && await button('Add printer').isDisabled());
+    await review.click();
+    assert(await controls.isEnabled() && await sendSetting.isEnabled());
+  }
+  for (const type of ['controls', 'send_settings']) {
+    const label = 'Fast replacement ' + type;
+    const writes = await count('controls') + await count('send_settings');
+    await page.evaluate(label => window.testBridge.replaceTarget(label, '192.168.2.110'), label);
+    await (type === 'controls' ? controls : sendSetting).dblclick({ delay: 50 });
+    await page.locator('.saved').getByText(label, { exact: true }).waitFor();
+    await finishReview();
+    assert.equal(await count('controls') + await count('send_settings'), writes + 1);
+    assert.equal((await target()).enabled || (await target()).send_enabled, false);
+  }
   for (const [index, type] of ['controls', 'send_settings', 'save'].entries()) {
     const shown = await target();
     const label = 'Replacement ' + index;
@@ -682,7 +710,8 @@ try {
       window.testBridge.defer(type);
     }, [type, label, host]);
     if (type === 'controls') await fail('config', 'busy');
-    await (type === 'save' ? button('Save printer') : type === 'controls' ? controls : sendSetting).click();
+    if (type === 'save') await button('Save printer').click();
+    else await (type === 'controls' ? controls : sendSetting).dblclick({ delay: 50 });
     assert.equal((await last(type)).revision, shown.revision);
     await page.clock.runFor(20_250);
     assert.equal(await count('config'), reads + 1);
@@ -692,7 +721,6 @@ try {
       await page.evaluate(() => window.testBridge.release());
       assert.equal(await button('Settings').isDisabled(), true);
       await button('Refresh').click();
-      await button('Settings').click();
     } else if (type === 'send_settings') {
       await page.evaluate(() => window.testBridge.release());
     } // Drop the save reply entirely.
@@ -702,14 +730,29 @@ try {
     assert.equal(await sendSetting.isChecked(), false);
     assert.equal(await count(type), writes + 1);
     assert.deepEqual(await target(), { ...shown, host, label, revision: String(Number(shown.revision) + 1) });
+    await finishReview();
     console.log(type, 'timeout: replaced target, no replay, both permissions off');
   }
-  const beforeUnknown = await count('config');
+  await page.evaluate(() => window.testBridge.defer('controls'));
   await fail('controls', 'unexpected');
+  await fail('config', 'partial');
   await controls.click();
-  await page.getByRole('alert').getByText(/change could not be confirmed/).waitFor();
-  assert.equal(await count('config'), beforeUnknown + 1);
-  assert.equal(await controls.isChecked(), false);
+  await page.clock.runFor(20_250);
+  await button('Refresh').waitFor();
+  assert(await button('Settings').isDisabled());
+  assert.equal(await controls.count(), 0);
+  await page.evaluate(() => window.testBridge.release());
+  await button('Refresh').click();
+  await finishReview();
+  for (const failure of ['unexpected', 'disconnect', 'partial', 'badPrinter', 'badSelection', 'duplicate']) {
+    const beforeUnknown = await count('config');
+    await fail('controls', failure);
+    await controls.click();
+    await page.getByRole('alert').getByText(/change could not be confirmed/).waitFor();
+    assert.equal(await count('config'), beforeUnknown + 1);
+    assert.equal(await controls.isChecked(), false);
+    await finishReview();
+  }
   const reviewed = await target();
   await fail('send_settings', 'storage');
   await sendSetting.click();
@@ -760,6 +803,7 @@ try {
   await page.getByLabel('Language').selectOption('pt-BR');
   await page.getByText(/em todas as janelas e plugins do OrcaSlicer/).waitFor();
   await page.getByText(/firmware.*Confira a impressora de destino antes de ativar os comandos ou o envio/).waitFor();
+  await button('Revisei as configurações da impressora').click();
   await button('Visão geral').click();
   await page.getByText('Trabalho atual', { exact: true }).waitFor();
   await page.getByText('Unidade CFS 1', { exact: true }).waitFor();

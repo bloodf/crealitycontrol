@@ -1,13 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import mark from '../../assets/orca-cloud/crealitycontrol-tile.svg?inline';
-import { request, requestConfig } from './bridge';
+import { request, requestConfig, type Config, type Printer } from './bridge';
 import { useLiveCamera } from './liveCamera';
 import { translate } from './strings';
 import TemperatureTrend from './TemperatureTrend.vue';
 
-type Printer = { id: string; label: string; protocol: string; port: number; camera_port: number; has_key: boolean; enabled: boolean; send_enabled?: boolean };
-type Config = { revision: string; printers: Printer[]; selected: string };
 type Slot = { id: number; state?: number | null; type: string; name: string; color: string; percent: number | null;
   profile?: { status: string; name: string; material?: string };
   spool?: { id: number; name: string; grams: number | null }; spool_state?: string };
@@ -109,7 +107,8 @@ const spooler = computed(() => snapshot.value?.spooler?.state && snapshot.value.
   ? snapshot.value.spooler : undefined);
 const spoolerHelp = computed(() => t('spoolerHelp').replaceAll('{name}', selected.value?.label ?? ''));
 const firmwareError = computed(() => snapshot.value?.diagnostics?.error_code || snapshot.value?.error_code);
-const locked = computed(() => busy.value || !!ticket.value);
+const reviewRequired = ref(false);
+const locked = computed(() => reviewRequired.value || busy.value || !!ticket.value);
 const confirmationWindow = 20_000;
 let deadline = 0;
 let expiry: ReturnType<typeof setTimeout> | undefined;
@@ -135,11 +134,12 @@ async function execute(callback: () => Promise<void>, refresh = false, context =
       clearDetails();
       clearHistory();
       form.value = defaultForm();
-      if (detail.value === 'form') detail.value = 'settings';
+      reviewRequired.value = true;
+      detail.value = 'settings';
       errorContext.value = '';
       displayError.value = code;
       refreshError.value = '';
-      try { config.value = await requestConfig<Config>(); }
+      try { config.value = await requestConfig(); }
       catch (failure) {
         config.value = { revision: '', printers: [], selected: '' };
         detail.value = 'dashboard';
@@ -248,13 +248,25 @@ async function load(retry = false) {
   }
   await execute(async () => {
     if (!selected.value || retry) {
-      const current = await requestConfig<Config>();
+      const current = await requestConfig().catch(error => {
+        if (error.message === 'unexpected') {
+          reviewRequired.value = true;
+          config.value = { revision: '', printers: [], selected: '' };
+          clearHistory();
+        }
+        throw error;
+      });
       if (current.revision !== config.value.revision) {
         clearHistory();
         clearTelemetry();
         clearDetails();
       }
       config.value = current;
+      if (reviewRequired.value) {
+        refreshError.value = '';
+        detail.value = 'settings';
+        return;
+      }
     }
     refreshError.value = '';
     if (!selected.value) return;
@@ -285,11 +297,12 @@ async function load(retry = false) {
 }
 
 async function change(type: string, args: Record<string, unknown>, next: typeof detail.value = 'dashboard') {
+  if (locked.value) return;
   stopCamera();
   clearHistory();
   const changed = await execute(async () => {
     try {
-      config.value = await requestConfig<Config>(type, { ...args, revision: config.value.revision });
+      config.value = await requestConfig(type, { ...args, revision: config.value.revision });
     } catch (error) {
       if (error instanceof Error && ['timeout', 'no_host', 'unexpected'].includes(error.message)) {
         throw new Error('config_unknown');
@@ -343,6 +356,12 @@ function openForm(printer?: Printer) {
   displayError.value = '';
   form.value = printer ? { ...defaultForm(), device: printer.id, label: printer.label, protocol: printer.protocol,
     port: String(printer.port), camera_port: printer.camera_port ? String(printer.camera_port) : '' } : defaultForm();
+}
+
+function confirmReview(event: MouseEvent) {
+  if (busy.value || event.detail > 1) return;
+  reviewRequired.value = false;
+  displayError.value = '';
 }
 
 function openSettings() {
@@ -571,7 +590,10 @@ onBeforeUnmount(() => {
         <img class="mark" :src="mark" alt="" width="40" height="40">
         <h1>Creality Control</h1>
       </div>
-      <button type="button" class="quiet" :disabled="locked || !config.revision" @click="openSettings">
+      <button v-if="reviewRequired && config.revision" type="button" class="primary" :disabled="busy" @click="confirmReview">
+        {{ t('reviewed') }}
+      </button>
+      <button v-else type="button" class="quiet" :disabled="locked || !config.revision" @click="openSettings">
         {{ t(detail === 'dashboard' ? 'settings' : 'dashboard') }}
       </button>
     </header>
@@ -822,29 +844,29 @@ onBeforeUnmount(() => {
     </template>
     <template v-else-if="detail === 'settings'">
       <section class="panel">
-        <div class="heading"><h2>{{ t('printers') }}</h2><button class="primary" :disabled="busy" @click="openForm()">{{ t('add') }}</button></div>
+        <div class="heading"><h2>{{ t('printers') }}</h2><button class="primary" :disabled="locked" @click="openForm()">{{ t('add') }}</button></div>
         <p class="hint">{{ t('uniqueNames') }}</p>
         <ul class="saved">
           <li v-for="printer in config.printers" :key="printer.id">
             <div><strong>{{ printer.label }}</strong><small>{{ t(printer.protocol) }}</small></div>
-            <button :disabled="busy" class="quiet" @click="openForm(printer)">{{ t('edit') }}</button>
+            <button :disabled="locked" class="quiet" @click="openForm(printer)">{{ t('edit') }}</button>
           </li>
         </ul>
         <template v-if="selected">
           <p id="target-help" class="notice">{{ t('targetHelp') }}</p>
-          <label class="check"><input type="checkbox" :checked="selected.enabled" :disabled="busy" aria-describedby="target-help"
+          <label class="check"><input type="checkbox" :checked="selected.enabled" :disabled="locked" aria-describedby="target-help"
             @change="toggleControls">
             {{ t('controls') }} · {{ selected.label }}
           </label>
           <p class="hint">{{ t('controlHelp') }}</p>
           <template v-if="selected.protocol === 'moonraker'">
             <label class="check">
-              <input type="checkbox" :checked="selected.send_enabled === true" :disabled="busy" aria-describedby="target-help send-help" @change="toggleSend">
+              <input type="checkbox" :checked="selected.send_enabled === true" :disabled="locked" aria-describedby="target-help send-help" @change="toggleSend">
               {{ t('sendSetting') }} · {{ selected.label }}
             </label>
             <p id="send-help" class="hint">{{ t('sendHelp') }}</p>
           </template>
-          <button class="quiet destructive" :disabled="busy" @click="openRemove">{{ t('remove') }} · {{ selected.label }}</button>
+          <button class="quiet destructive" :disabled="locked" @click="openRemove">{{ t('remove') }} · {{ selected.label }}</button>
         </template>
       </section>
       <section class="panel">

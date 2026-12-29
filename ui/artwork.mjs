@@ -91,6 +91,7 @@ async function dashboard(colorScheme, lang, scene = "overview") {
         if (m.type === "status") reading++;
         if (m.type === "config")
           result = {
+            revision: "artwork",
             printers: [
               {
                 id: "one",
