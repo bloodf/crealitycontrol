@@ -1,7 +1,7 @@
 """Creality Control and the real Spooler plugin in one process, one fake OrcaSlicer and one data folder.
 
 Run by tests/test_spooler_joint.py in its own interpreter: Spooler's test loader replaces the `orca` module and
-guards the network for the whole process. SPOOLER_SRC names a Spooler checkout or `git archive` of v0.48.4.
+guards the network for the whole process. SPOOLER_SRC names a Spooler checkout or `git archive` of v0.48.5.
 Spooler is the real producer: its mesh, spool_source capability, Spoolman read and profiles.json writer.
 Spoolman and the printer are fakes on loopback or in memory. Every spool and printer here is synthetic.
 """
@@ -25,8 +25,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
 SPOOLER_ROOT = Path(os.environ["SPOOLER_SRC"]).resolve()
-# CI runs v0.48.4; SPOOLER_VERSION names another release when SPOOLER_SRC holds one.
-SPOOLER_VERSION = os.environ.get("SPOOLER_VERSION") or "0.48.4"
+# CI runs v0.48.5; SPOOLER_VERSION names another release when SPOOLER_SRC holds one.
+SPOOLER_VERSION = os.environ.get("SPOOLER_VERSION") or "0.48.5"
 FIRST, SECOND = "a" * 32, "b" * 32
 TARGET = "Creality K2 Pro (0.4 nozzle)"
 
@@ -400,6 +400,11 @@ class JointTest(unittest.TestCase):
         self.assertEqual(candidates, {(0, 0): (spool_name, spool_id, 11)})
         self.assertEqual(
             agent._compatible_spooler_ids(candidates, context), {(0, 0): spool_id}
+        )
+        other_spool = {(31, TARGET, 7): by_spool[31, TARGET, 7]}
+        self.sp.publish_profiles(other_spool, printers, files)
+        self.assertEqual(
+            agent._spooler_candidates(device, view, devices, self.storage, context), {}
         )
         # One K2 Pro preset: the label is the model alone and proves no nozzle, so Generic stays.
         printers = self.sp.target_printers(printer_presets("0.4"))

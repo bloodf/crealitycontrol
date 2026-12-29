@@ -375,7 +375,7 @@ class SpoolsTests(unittest.TestCase):
         self.assertNotEqual(self.spooler.entry("crealitycontrol")["session"], session)
         spools.leave()
 
-    def test_profiles_pick_spool_then_filament_for_the_exact_label(self):
+    def test_profiles_pick_from_the_table_for_the_current_mode_and_label(self):
         with tempfile.TemporaryDirectory() as temp:
             data = Path(temp)
             (data / "system").mkdir()
@@ -424,10 +424,15 @@ class SpoolsTests(unittest.TestCase):
             self.assertIsNone(
                 spools.tray_preset(legacy, 5, row(5, "", filament=31), context)
             )
+            self.assertIsNone(
+                spools.tray_preset(profiles, 6, row(6, "", filament=31), context)
+            )
+            by_filament = {key: value for key, value in profiles.items() if key != "spools"}
             self.assertEqual(
-                spools.tray_preset(profiles, 6, row(6, "", filament=31), context),
+                spools.tray_preset(by_filament, 6, row(6, "", filament=31), context),
                 ("_local/spooler/Black 0.4", "SPA1"),
             )
+            profiles = by_filament
             self.assertEqual(
                 spools.tray_preset(
                     profiles,
@@ -637,6 +642,7 @@ class SpoolsTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as temp:
             profiles = spools.read_profiles(self.write_profiles(temp, doc), 0)
+        by_filament = {key: value for key, value in profiles.items() if key != "spools"}
         for nozzle in ("0.4", "0.6", ""):
             with self.subTest(nozzle=nozzle):
                 context = (
@@ -647,7 +653,7 @@ class SpoolsTests(unittest.TestCase):
                     None,
                 )
                 self.assertEqual(
-                    spools.tray_preset(profiles, 82, row(82, "", filament=43), context),
+                    spools.tray_preset(by_filament, 82, row(82, "", filament=43), context),
                     None,
                 )
         hi = [
@@ -655,7 +661,7 @@ class SpoolsTests(unittest.TestCase):
             for nozzle in ("0.4", "0.6")
         ]
         self.assertEqual(
-            [spools.tray_preset(profiles, 82, row(82, "", filament=42), c) for c in hi],
+            [spools.tray_preset(by_filament, 82, row(82, "", filament=42), c) for c in hi],
             [
                 ("_local/spooler/Hi Red 0.4", "SPR4"),
                 ("_local/spooler/Hi Red 0.6", "SPR6"),

@@ -477,15 +477,16 @@ def tray_preset(profiles, sid, row, context):
     filament = row.get("filament_id")
     if type(filament) is not int or filament <= 0:
         return None
-    spools = profiles.get("spools") if isinstance(profiles.get("spools"), dict) else {}
-    spool_name = _label_lookup(spools.get(str(sid)), model, nozzle)
-    name = spool_name or _label_lookup(
-        profiles["filaments"].get(str(filament)), model, nozzle
-    )
+    spools = profiles.get("spools", {})
+    if not isinstance(spools, dict):
+        return None
+    # In per-spool mode the filament table can name a different spool's preset.
+    entry = spools.get(str(sid)) if spools else profiles["filaments"].get(str(filament))
+    name = _label_lookup(entry, model, nozzle)
     value = profiles["ids"].get(name) if name.startswith(PRESET_PREFIX) else None
     if not isinstance(value, str) or not PRESET_ID.fullmatch(value):
         return None
-    if spool_name:
+    if spools:
         # Spooler v0.48.5's spooler_filament_id binds the ID to the filament, root and spool.
         key = f"{filament}|{root}|{sid}".encode()
         if value != "SPL" + hashlib.sha256(key).hexdigest()[:10].upper():

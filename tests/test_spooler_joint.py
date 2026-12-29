@@ -9,11 +9,11 @@ DRIVER = Path(__file__).with_name("joint_spooler.py")
 
 class SpoolerJointTests(unittest.TestCase):
     def test_with_the_real_spooler_plugin(self):
-        # Never skipped: CI checks Spooler v0.48.4 out to its own folder and names it here.
+        # CI checks out the pinned Spooler release in its own folder.
         source = os.environ.get("SPOOLER_SRC", "").strip()
         self.assertTrue(
             source and (Path(source) / "plugin" / "spooler" / "__init__.py").is_file(),
-            "Set SPOOLER_SRC to a Spooler v0.48.4 checkout or git archive.",
+            "Set SPOOLER_SRC to a Spooler v0.48.5 checkout or git archive.",
         )
         run = subprocess.run(
             [sys.executable, str(DRIVER), "-v"],

@@ -944,11 +944,14 @@ class AgentTests(unittest.TestCase):
         }
         bundle.filaments.find_preset = filaments.get
         ids = {
-            names[8]: "SPL0000000008",
-            # Spooler v0.48.5: (32, "Creality Hi 0.4 nozzle", 9)
+            # Spooler v0.48.5 IDs for (filament, "Creality Hi 0.4 nozzle", spool).
+            names[8]: "SPL2EBE09DF93",
             names[9]: "SPLFDD4F7C9ED",
-            names[10]: "SPL0000000010",
+            names[10]: "SPL8BF6D4F714",
         }
+        nozzle = "Creality Hi 0.4"
+        by_filament = {"31": {nozzle: names[8]}, "32": {nozzle: names[9]}}
+        by_spool = {"8": {nozzle: names[8]}, "9": {nozzle: names[9]}}
         self.agent._folder = (
             self.folder / "orca_plugins" / "plugin_data" / "crealitycontrol"
         )
@@ -967,11 +970,8 @@ class AgentTests(unittest.TestCase):
                     {
                         "version": 1,
                         "updated": int(peer.started),
-                        "filaments": {
-                            "31": {"Creality Hi 0.4": names[8]},
-                            "34": {"Creality Hi 0.4": names[10]},
-                        },
-                        "spools": {"9": {"Creality Hi 0.4": names[9]}},
+                        "filaments": by_filament,
+                        **({"spools": by_spool} if by_spool else {}),
                         "ids": ids,
                     }
                 )
@@ -1018,16 +1018,44 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(delivered[-1], [unchanged, generic])
 
             ids[names[9]] = "SPLC59397CE40"  # Same spool and name, now for filament 33.
+            by_filament["33"] = by_filament.pop("32")
             publish()
             fresh = held()
             fresh()
             self.assertEqual(delivered[-1], [unchanged, ids[names[9]]])
 
             late = held()
-            peer.update(caps=stock(10, 34))
+            peer.update(caps=stock(10, 33))
             late()
             self.assertEqual(delivered[-1], [unchanged, generic])
             scheduled.get(timeout=2)()  # the stale slot wakes the worker
+            self.assertEqual(delivered[-1], [unchanged, generic])
+            held()()
+            self.assertEqual(delivered[-1], [unchanged, generic])
+
+            other_nozzle = "_local/spooler/Hi 0.6 roll 10"
+            ids[other_nozzle] = "SPLF3C726D1E7"
+            by_spool["10"] = {"Creality Hi 0.6": other_nozzle}
+            publish()
+            held()()
+            self.assertEqual(delivered[-1], [unchanged, generic])
+
+            by_spool["10"][nozzle] = names[10]
+            publish()
+            held()()
+            self.assertEqual(delivered[-1], [unchanged, ids[names[10]]])
+
+            by_spool.clear()
+            by_filament["33"] = {nozzle: names[10]}
+            ids[names[8]] = "SPL5AFF5B66DB"
+            ids[names[10]] = "SPL5622CDF864"
+            unchanged = ids[names[8]]
+            publish()
+            held()()
+            self.assertEqual(delivered[-1], [unchanged, ids[names[10]]])
+
+            peer.update(caps=stock(9, 33))
+            held()()
             self.assertEqual(delivered[-1], [unchanged, ids[names[10]]])
 
             late = held()
