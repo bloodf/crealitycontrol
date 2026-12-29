@@ -11,7 +11,7 @@ Acompanhe a impressão no OrcaSlicer pela rede local, com Creality LAN ou Moonra
 
 [Galeria](assets/orca-cloud) · [Cena editável do Blender](assets/source/k1max.blend)
 
-O projeto está disponível como código-fonte. A imagem é uma ilustração e o painel usa dados simulados. A instalação no OrcaSlicer e o funcionamento em impressora física ainda precisam de validação.
+**Prévia experimental 0.1.0.** Os testes usam impressoras simuladas e as imagens mostram dados de exemplo. A instalação no OrcaSlicer e o uso em equipamento real ainda não foram validados. Mantenha os controles desativados até poder conferir a impressora pessoalmente.
 
 ## Como gerar e testar o plugin
 
@@ -23,11 +23,11 @@ npm ci --ignore-scripts
 npm run build
 cd ..
 python3 scripts/build.py
-SPOOLER_SRC=/caminho/para/spooler-v0.48.4 python3 -m unittest discover -s tests -v
+SPOOLER_SRC=/caminho/para/spooler-v0.48.5 python3 -m unittest discover -s tests -v
 npm --prefix ui run test:page
 ```
 
-`SPOOLER_SRC` aponta para uma cópia ou um `git archive` do [Spooler v0.48.4](https://github.com/bloodf/spooler/tree/v0.48.4) usado no teste conjunto. Sem ele, o teste falha. A CI baixa esse commit exato numa pasta separada.
+`SPOOLER_SRC` aponta para uma cópia ou um `git archive` do [Spooler v0.48.5](https://github.com/bloodf/spooler/tree/v0.48.5) usado no teste conjunto. Sem ele, o teste falha. A CI baixa esse commit exato numa pasta separada.
 
 No gerenciador de plugins do OrcaSlicer, escolha **Instalar plugin local** e selecione `dist/crealitycontrol_any.whl`. Ative o plugin e abra **Creality Control**. A soma de verificação fica em `dist/SHA256SUMS`. O pacote inclui a interface Vue e as licenças de terceiros. A execução usa a biblioteca padrão do Python e a API do OrcaSlicer.
 
@@ -114,7 +114,7 @@ Os dados ficam em `printers.json` no armazenamento privado do plugin, com permis
 | <img src="https://raw.githubusercontent.com/bloodf/flashforgecontrol/main/assets/orca-cloud/flashforgecontrol-tile.png" alt="Ícone do Flashforge Control" width="40"> | 🟠 [Flashforge Control](https://github.com/bloodf/flashforgecontrol) | Acompanhe impressões, temperaturas e filamentos de uma Flashforge pela rede local. | [Código](https://github.com/bloodf/flashforgecontrol/tree/main) |
 | <img src="assets/orca-cloud/crealitycontrol-tile.png" alt="Ícone do Creality Control" width="40"> | 🟢 **Creality Control** · você está aqui | Acompanhe impressões na Creality e confira o CFS em firmwares compatíveis. | |
 
-Cada plugin funciona sozinho. Flashforge Control e Creality Control estão disponíveis como código-fonte.
+Cada plugin funciona sozinho. Flashforge Control e Creality Control são prévias experimentais.
 
 ## Licença e autoria
 

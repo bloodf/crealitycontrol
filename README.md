@@ -11,7 +11,7 @@ Follow a print in OrcaSlicer using Creality LAN or a local Moonraker server. Che
 
 [Gallery](assets/orca-cloud) · [Editable Blender scene](assets/source/k1max.blend)
 
-Source preview. The illustration and simulated dashboard show the intended workflow. Installation in a running OrcaSlicer and operation on a physical printer still need validation.
+**Experimental preview 0.1.0.** The tests use simulated printers and the screenshots show sample data. Installation in OrcaSlicer and operation on real hardware remain unverified. Keep controls disabled until you can check the printer in person.
 
 ## Build and test
 
@@ -23,11 +23,11 @@ npm ci --ignore-scripts
 npm run build
 cd ..
 python3 scripts/build.py
-SPOOLER_SRC=/path/to/spooler-v0.48.4 python3 -m unittest discover -s tests -v
+SPOOLER_SRC=/path/to/spooler-v0.48.5 python3 -m unittest discover -s tests -v
 npm --prefix ui run test:page
 ```
 
-`SPOOLER_SRC` names a checkout or `git archive` of [Spooler v0.48.4](https://github.com/bloodf/spooler/tree/v0.48.4) for the joint test. The test fails without it. CI checks out that exact commit in a separate folder.
+`SPOOLER_SRC` names a checkout or `git archive` of [Spooler v0.48.5](https://github.com/bloodf/spooler/tree/v0.48.5) for the joint test. The test fails without it. CI checks out that exact commit in a separate folder.
 
 In the OrcaSlicer plugin manager, choose **Install local plugin** and select `dist/crealitycontrol_any.whl`. Enable the plugin. Open **Creality Control**. The checksum is in `dist/SHA256SUMS`. The wheel includes the offline Vue page and third-party licenses. The plugin uses the Python standard library and the OrcaSlicer API at runtime.
 
@@ -115,7 +115,7 @@ Addresses and optional Moonraker API keys are saved in OrcaSlicer's private plug
 | <img src="https://raw.githubusercontent.com/bloodf/flashforgecontrol/main/assets/orca-cloud/flashforgecontrol-tile.png" alt="Flashforge Control icon" width="40"> | 🟠 [Flashforge Control](https://github.com/bloodf/flashforgecontrol) | Monitor Flashforge prints, temperatures and filament slots over LAN. | [Source](https://github.com/bloodf/flashforgecontrol/tree/main) |
 | <img src="assets/orca-cloud/crealitycontrol-tile.png" alt="Creality Control icon" width="40"> | 🟢 **Creality Control** · you are here | Follow Creality prints and check CFS slots on supported firmware. | |
 
-Each plugin works independently. Flashforge Control and Creality Control are available as source code.
+Each plugin works independently. Flashforge Control and Creality Control are experimental previews.
 
 ## License and attribution
 

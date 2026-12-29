@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## [0.1.0] - 2026-12-28
+
+**First experimental preview.** Tests use simulated printers and a simulated OrcaSlicer host. Installation in OrcaSlicer and operation on real printers remain unverified. Use a trusted LAN and keep print controls disabled until you can check the printer in person.
+
+- Monitor the current job and temperatures over Creality LAN or Moonraker. Check optional CFS slots against project filaments and read Spooler stock.
+- Review recent jobs and camera images on compatible firmware. Print controls and Moonraker file transfer require separate opt-ins. Sending a file does not start a print.
+
+### Spooler preset checks
 
 - Validate Spooler profiles against the active printer preset, its system root, and the filament presets loaded in OrcaSlicer. Keep Generic for edited nozzle sizes that differ from the root, missing presets, and profiles for a different root that shares the same Spooler label.
 - Revalidate queued Device tab statuses against current Spooler assignments and preset IDs. Refresh changed slots without sending obsolete IDs.
