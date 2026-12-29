@@ -404,16 +404,25 @@ class SpoolsTests(unittest.TestCase):
                     "_local/spooler/Black 0.6": "SPA2",
                     "_local/spooler/White": "SPB",
                     "_local/spooler/Red": "SPC",
-                    "_local/spooler/Spool 5": "SPS5",
+                    "_local/spooler/Spool 5": "SPLFDD16D5C81",
                     "Not Spooler": "SPD",
                 },
             }
             (data / "spooler" / "profiles.json").write_text(json.dumps(doc))
             profiles = spools.read_profiles(storage, started)
-            context = ("Creality  K2 Pro", "0.4")
+            context = (
+                "Creality  K2 Pro", "0.4", "Workshop", "Creality K2 Pro 0.4 nozzle"
+            )
             self.assertEqual(
                 spools.tray_preset(profiles, 5, row(5, "", filament=31), context),
-                ("_local/spooler/Spool 5", "SPS5"),
+                ("_local/spooler/Spool 5", "SPLFDD16D5C81"),
+            )
+            legacy = {
+                **profiles,
+                "ids": {**profiles["ids"], "_local/spooler/Spool 5": "SPS5"},
+            }
+            self.assertIsNone(
+                spools.tray_preset(legacy, 5, row(5, "", filament=31), context)
             )
             self.assertEqual(
                 spools.tray_preset(profiles, 6, row(6, "", filament=31), context),
@@ -421,7 +430,10 @@ class SpoolsTests(unittest.TestCase):
             )
             self.assertEqual(
                 spools.tray_preset(
-                    profiles, 6, row(6, "", filament=31), ("Creality K2 Pro", "0.8")
+                    profiles,
+                    6,
+                    row(6, "", filament=31),
+                    ("Creality K2 Pro", "0.8", "Workshop", "Creality K2 Pro 0.8 nozzle"),
                 ),
                 None,
             )
@@ -432,13 +444,21 @@ class SpoolsTests(unittest.TestCase):
                         profiles,
                         6,
                         row(6, "", filament=32),
-                        ("Creality K2 Pro", nozzle),
+                        (
+                            "Creality K2 Pro",
+                            nozzle,
+                            "Workshop",
+                            f"Creality K2 Pro {nozzle} nozzle",
+                        ),
                     ),
                     None,
                 )
             self.assertEqual(
                 spools.tray_preset(
-                    profiles, 6, row(6, "", filament=32), ("Creality K2", "0.4")
+                    profiles,
+                    6,
+                    row(6, "", filament=32),
+                    ("Creality K2", "0.4", "Workshop", "Creality K2 0.4 nozzle"),
                 ),
                 None,
             )
@@ -619,7 +639,9 @@ class SpoolsTests(unittest.TestCase):
             profiles = spools.read_profiles(self.write_profiles(temp, doc), 0)
         for nozzle in ("0.4", "0.6", ""):
             with self.subTest(nozzle=nozzle):
-                context = ("Creality Hi", nozzle)
+                context = (
+                    "Creality Hi", nozzle, "Workshop", f"Creality Hi {nozzle} nozzle"
+                )
                 self.assertEqual(
                     spools.tray_preset(profiles, 81, row(81, "", filament=41), context),
                     None,
@@ -628,7 +650,10 @@ class SpoolsTests(unittest.TestCase):
                     spools.tray_preset(profiles, 82, row(82, "", filament=43), context),
                     None,
                 )
-        hi = ("Creality Hi", "0.4"), ("Creality Hi", "0.6")
+        hi = [
+            ("Creality Hi", nozzle, "Workshop", f"Creality Hi {nozzle} nozzle")
+            for nozzle in ("0.4", "0.6")
+        ]
         self.assertEqual(
             [spools.tray_preset(profiles, 82, row(82, "", filament=42), c) for c in hi],
             [
@@ -738,7 +763,7 @@ class SpoolsTests(unittest.TestCase):
                 copy.deepcopy(view),
                 {target.id: target},
                 storage,
-                ("Creality K2 Pro", "0.4"),
+                ("Creality K2 Pro", "0.4", "Workshop", "Creality K2 Pro 0.4 nozzle"),
             )
         self.matched(view)
         self.assertEqual(slots(view)[1]["spool"]["id"], 1)

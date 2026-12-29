@@ -919,17 +919,17 @@ class AgentTests(unittest.TestCase):
         peer = spools._mesh.Mesh("spooler", "Spooler", "0.48.5")
         self.addCleanup(peer.leave)
 
-        def stock(sid):
+        def stock(sid, filament):
             return {
                 "spool_source": source(
                     [
                         row(8, "Bench S1", colour="3DDF57"),
-                        row(sid, "Bench S2", colour="FFFFFF"),
+                        row(sid, "Bench S2", colour="FFFFFF", filament=filament),
                     ]
                 )
             }
 
-        peer.join(caps=stock(9))
+        peer.join(caps=stock(9, 32))
         _, readers = self.host_preset()
         bundle = self.orca.host.preset_bundle()
         self.orca.host.preset_bundle = lambda: bundle
@@ -943,7 +943,12 @@ class AgentTests(unittest.TestCase):
             for name in names.values()
         }
         bundle.filaments.find_preset = filaments.get
-        ids = {name: f"SPL{sid:010d}" for sid, name in names.items()}
+        ids = {
+            names[8]: "SPL0000000008",
+            # Spooler v0.48.5: (32, "Creality Hi 0.4 nozzle", 9)
+            names[9]: "SPLFDD4F7C9ED",
+            names[10]: "SPL0000000010",
+        }
         self.agent._folder = (
             self.folder / "orca_plugins" / "plugin_data" / "crealitycontrol"
         )
@@ -962,11 +967,11 @@ class AgentTests(unittest.TestCase):
                     {
                         "version": 1,
                         "updated": int(peer.started),
-                        "filaments": {},
-                        "spools": {
-                            str(sid): {"Creality Hi 0.4": name}
-                            for sid, name in names.items()
+                        "filaments": {
+                            "31": {"Creality Hi 0.4": names[8]},
+                            "34": {"Creality Hi 0.4": names[10]},
                         },
+                        "spools": {"9": {"Creality Hi 0.4": names[9]}},
                         "ids": ids,
                     }
                 )
@@ -1003,7 +1008,23 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(delivered, [[unchanged, ids[names[9]]]])
 
             late = held()
-            peer.update(caps=stock(10))
+            peer.update(caps=stock(9, 33))
+            late()
+            self.assertEqual(delivered[-1], [unchanged, generic])
+            scheduled.get(timeout=2)()
+            self.assertEqual(delivered[-1], [unchanged, generic])
+            fresh = held()
+            fresh()
+            self.assertEqual(delivered[-1], [unchanged, generic])
+
+            ids[names[9]] = "SPLC59397CE40"  # Same spool and name, now for filament 33.
+            publish()
+            fresh = held()
+            fresh()
+            self.assertEqual(delivered[-1], [unchanged, ids[names[9]]])
+
+            late = held()
+            peer.update(caps=stock(10, 34))
             late()
             self.assertEqual(delivered[-1], [unchanged, generic])
             scheduled.get(timeout=2)()  # the stale slot wakes the worker

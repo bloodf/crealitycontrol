@@ -380,6 +380,27 @@ class JointTest(unittest.TestCase):
             ),
             {},
         )
+        # In per-spool mode the filament table carries only the lowest spool ID.
+        by_spool = {(31, TARGET, 7): name + " #7", (31, TARGET, 11): name + " #11"}
+        files = {
+            preset + ".json": {"filament_id": self.sp.spooler_filament_id(key)}
+            for key, preset in by_spool.items()
+        }
+        self.sp.publish_profiles(by_spool, printers, files)
+        spool_name = "_local/spooler/" + by_spool[31, TARGET, 11]
+        spool_id = self.sp.spooler_filament_id((31, TARGET, 11))
+        self.filaments[spool_name] = types.SimpleNamespace(
+            name=spool_name,
+            is_compatible=True,
+            config_value={"compatible_printers": json.dumps(TARGET)}.get,
+        )
+        candidates = agent._spooler_candidates(
+            device, copy.deepcopy(self.view), devices, self.storage, context
+        )
+        self.assertEqual(candidates, {(0, 0): (spool_name, spool_id, 11)})
+        self.assertEqual(
+            agent._compatible_spooler_ids(candidates, context), {(0, 0): spool_id}
+        )
         # One K2 Pro preset: the label is the model alone and proves no nozzle, so Generic stays.
         printers = self.sp.target_printers(printer_presets("0.4"))
         self.assertEqual(printers[0]["label"], "Creality K2 Pro")

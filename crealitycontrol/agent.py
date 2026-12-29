@@ -249,7 +249,7 @@ def _spooler_candidates(device, view, devices, folder, context, *, cached_only=F
             return None
         candidates = {}
         for place, (sid, row) in accepted.items():
-            value = spools.tray_preset(profiles, sid, row, context[:2])
+            value = spools.tray_preset(profiles, sid, row, context)
             if value:
                 candidates[place] = (*value, sid)
         return candidates

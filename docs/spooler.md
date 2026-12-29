@@ -50,10 +50,11 @@ Inside the same OrcaSlicer, Creality Control joins the in-memory plugin mesh as 
 
 ## Device tab presets
 
-With the optional [Device tab](device.md#connect-a-saved-printer), the agent can report the filament preset Spooler made for a matched spool, so **Synchronize filament list from AMS** loads it instead of the Generic profile. It uses `<OrcaSlicer data folder>/spooler/profiles.json`, version 1, written by the running Spooler. The spool’s own preset is used first, then its filament’s preset, then the preset ID Spooler lists. This applies only when:
+With the optional [Device tab](device.md#connect-a-saved-printer), the agent can report the filament preset Spooler made for a matched spool, so **Synchronize filament list from AMS** loads it instead of the Generic profile. It uses `<OrcaSlicer data folder>/spooler/profiles.json`, version 1, written by the running Spooler. The agent looks up the spool’s own preset first, or the filament’s preset when the map has no entry for that spool and printer label. This applies only when:
 
 - the active printer preset selects Creality Control LAN for this printer’s address;
 - Spooler’s printer label names one preset for the system root’s model and first nozzle size, such as `Creality Hi 0.4`. The active printer preset must have the same first nozzle size as its root;
+- for a preset made per spool, its ID matches Spooler’s ID for the current filament, system root and spool. Stale or legacy entries that cannot prove this binding use Generic while the spool’s profile is unavailable;
 - OrcaSlicer has loaded the named Spooler preset, marks it compatible with the active printer preset, and lists only that root in the filament preset’s compatible printers;
 - the spool is shown in the CFS panel for that slot, so the location, material and color checks above passed;
 - the slot also has a confirmed Generic material and color.
