@@ -8,6 +8,7 @@ import secrets
 import socket
 import tempfile
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, replace
 from threading import Event
 
@@ -135,6 +136,7 @@ class Store:
         self.path = path
         self.devices = {}
         self.selected = ""
+        self.revision = None
         if path is None:
             return
         try:
@@ -147,6 +149,8 @@ class Store:
         try:
             if len(data) > MAX_CONFIG_BYTES:
                 raise ValueError()
+            # Compare the complete file, including legacy records without a revision.
+            self.revision = data
             data = json.loads(data)
             records = data["devices"]
             if (
@@ -202,23 +206,56 @@ class Store:
         ) as exc:
             raise Fault("storage") from exc
 
-    def save(self, devices, selected):
+    def verify(self):
+        current = Store(self.path)
+        if current.revision != self.revision:
+            self.devices, self.selected = current.devices, current.selected
+            self.revision = current.revision
+            raise Fault("config_changed")
+
+    @contextmanager
+    def locked(self):
         if self.path is None:
             raise Fault("storage")
+        # Lock a stable sibling. Replacing printers.json changes its inode.
+        with ExitStack() as stack:
+            try:
+                lock = stack.enter_context(self.path.with_suffix(".lock").open("a+b"))
+                if os.name == "nt":
+                    import msvcrt
+
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+            except OSError as exc:
+                raise Fault("storage") from exc
+            self.verify()
+            yield
+
+    def save(self, devices, selected):
+        with self.locked():
+            self._write(devices, selected)
+
+    def _write(self, devices, selected):
+        # A revoke followed by re-enabling the same device still invalidates receipts.
+        data = json.dumps(
+            {
+                "schema": 1,
+                "revision": secrets.token_hex(16),
+                "devices": [asdict(device) for device in devices.values()],
+                "selected": selected,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
         temp_path = None
         try:
             fd, temp_path = tempfile.mkstemp(prefix=".printers-", dir=self.path.parent)
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump(
-                    {
-                        "schema": 1,
-                        "devices": [asdict(device) for device in devices.values()],
-                        "selected": selected,
-                    },
-                    stream,
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temp_path, self.path)
@@ -232,6 +269,7 @@ class Store:
                 except OSError:
                     pass
         self.devices, self.selected = devices, selected
+        self.revision = data
 
     def public(self):
         return {
@@ -310,6 +348,15 @@ class Control:
     def handle(self, kind, args):
         if self.closed.is_set():
             raise Fault("closed")
+        try:
+            return self._handle(kind, args)
+        except Fault as exc:
+            if str(exc) in ("config_changed", "storage"):
+                self.confirmation = None
+                self.listed_paths.clear()
+            raise
+
+    def _handle(self, kind, args):
         if kind == "config":
             return self.store.public()
         if kind in ("select", "remove", "save", "controls", "send_settings", "dismiss"):
@@ -342,6 +389,8 @@ class Control:
             self.store.save(devices, selected)
             return self.store.public()
 
+        if kind in ("status", "prepare", "run"):
+            self.store.verify()
         device = self._selected(args)
         if kind == "status":
             try:
@@ -384,6 +433,7 @@ class Control:
             if not device.enabled:
                 raise Fault("controls_off")
             view = self.printer.sample(device)
+            self.store.verify()
             if self.closed.is_set() or self.revoked.is_set():
                 raise Fault("confirmation")
             if action not in view["actions"] or view["job_id"] is None:
@@ -418,6 +468,8 @@ class Control:
                 raise Fault("confirmation")
 
             def authorize(view):
+                # Keep the lock from the final check through dispatch, after the LAN read.
+                dispatch.enter_context(self.store.locked())
                 if (
                     self.closed.is_set()
                     or self.revoked.is_set()
@@ -441,6 +493,7 @@ class Control:
                     ):
                         raise Fault("job_changed")
 
-            self.printer.sample(device, authorize, receipt.action)
+            with ExitStack() as dispatch:
+                self.printer.sample(device, authorize, receipt.action)
             return {}
         raise Fault("unknown_request")

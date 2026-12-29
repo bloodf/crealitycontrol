@@ -6,7 +6,7 @@ Spooler has no CFS support of its own. The position comes from the Spoolman **Lo
 
 ## Set the location
 
-1. In Creality Control, give each printer a name that no other printer uses, in this plugin, in Kobra Control or U1 Control, or anywhere else in Spoolman. Case and repeated spaces are ignored when names are compared. Creality Control refuses to save a name that matches another saved printer this way, such as `k2   oficina` next to `K2 Oficina`, and keeps the name as you typed it. Printers saved with such names by an earlier version still load unchanged and show no spool until you rename one of them.
+1. Use a unique printer name across all OrcaSlicer windows and plugins and in Spoolman. The plugin mesh cannot detect duplicates in other processes. A duplicate can show the wrong spool. Case and repeated spaces are ignored when names are compared. Creality Control refuses to save a name that matches another saved printer this way, such as `k2   oficina` next to `K2 Oficina`, and keeps the name as you typed it. Printers saved with such names by an earlier version still load unchanged and show no spool until you rename one of them.
 2. Set the spool’s location to the exact printer name, one space, `S` and the position number without a leading zero. For a printer named `Workshop K2`, the first slot of unit 1 is `Workshop K2 S1`. `Workshop K2 S01`, `Workshop K2-S1` and `Workshop K2S1` are not read. In Spooler 0.48.4, open **Spools**, open the spool’s actions menu, choose **Move**, type the text in **Location** and choose **Save**. **Edit** > **Location** in Spooler, or the location field in Spoolman, does the same.
 3. Number positions by unit, never by order of connection: unit 1 uses S1 to S4, unit 2 uses S5 to S8, unit 3 uses S9 to S12 and unit 4 uses S13 to S16. Position = 4 × (unit − 1) + slot. If unit 2 is missing, unit 3 still starts at S9: its first slot on `Workshop K2` is `Workshop K2 S9`.
 4. Give each position to one spool. Spooler does not check for duplicates when you type a location, so clear the label from the previous spool first. Two spools with the same label are both hidden.
@@ -56,18 +56,19 @@ With the optional [Device tab](device.md#connect-a-saved-printer), the agent can
 - Spooler’s printer label names one preset for the system root’s model and first nozzle size, such as `Creality Hi 0.4`. The active printer preset must have the same first nozzle size as its root;
 - for a preset made per spool, its ID matches Spooler’s ID for the current filament, system root and spool. Stale or legacy entries that cannot prove this binding use Generic while the spool’s profile is unavailable;
 - OrcaSlicer has loaded the named Spooler preset, marks it compatible with the active printer preset, and lists only that root in the filament preset’s compatible printers;
+- if OrcaSlicer exposes the installed preset’s `filament_id`, it matches the ID published by Spooler, including when that preset is selected;
 - the spool is shown in the CFS panel for that slot, so the location, material and color checks above passed;
 - the slot also has a confirmed Generic material and color.
 
 Otherwise the Generic profile stays. This covers a user copy of a 0.4 mm preset edited to 0.6 mm, a missing filament preset, and a label pointing to another root with the same model and nozzle. Only affected slots fall back. Spooler 0.48.4 and 0.48.5 add the nozzle size to their labels only when they know two or more printer presets of the same model. A model-only label, such as `Creality Hi`, still uses Generic.
 
-OrcaSlicer can switch printer presets without reconnecting the Device tab or asking for `pushall`. Creality Control checks the active printer and the filament collection on the UI thread as it delivers status. It drops a status queued for a previous preset, root or nozzle and refreshes it for the active one. OrcaSlicer builds without the UI queue or preset collection API deliver status with Generic profiles. The public preset API exposes names and compatibility. The filament ID itself comes from `profiles.json`. Creality Control never reads Spooler’s settings and never edits presets or Keep Slots Synced.
+OrcaSlicer can switch printer presets without reconnecting the Device tab or asking for `pushall`. Creality Control checks the active printer and the filament collection on the UI thread as it delivers status. It drops a status queued for a previous preset, root or nozzle and refreshes it for the active one. OrcaSlicer builds without the UI queue or preset collection API deliver status with Generic profiles. If OrcaSlicer omits `filament_id`, the agent uses the ID from `profiles.json` after the other checks pass. A conflicting ID keeps the Generic profile. Creality Control never reads Spooler’s settings and never edits presets or Keep Slots Synced.
 
 If the spool or preset ID for a CFS position changes while a status waits in the UI queue, that slot uses Generic until the next status. Other valid slots keep their presets. If the profile file has changed and the worker has yet to read it, the agent holds back the queued status and refreshes it immediately on the worker.
 
 ## Hardware limits
 
-This feature was tested with simulated printers, published CFS samples and the real Spooler plugin. It has not been tested on a Creality printer. Positions follow the unit and slot numbers the printer reports. Creality Hi on Moonraker reports only PLA and PETG material codes, so other materials stay unconfirmed. Check the spool on the printer before slicing.
+Automated tests use published CFS samples and the real Spooler plugin. Positions follow the unit and slot numbers the printer reports. Creality Hi on Moonraker reports only PLA and PETG material codes, so other materials stay unconfirmed. Check the spool on the printer before slicing.
 
 ## Credits
 

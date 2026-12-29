@@ -37,6 +37,9 @@ const config = ref<Config>({ printers: [], selected: '' });
 const selected = computed(() => config.value.printers.find(p => p.id === config.value.selected));
 const snapshot = ref<Status>();
 const sampledAt = ref(0);
+const sampleAge = ref(0);
+const sampleLifetime = 30_000;
+let visibilityEpoch = 0;
 const syncStatus = ref('');
 const finish = computed(() => {
   const seconds = snapshot.value?.timing?.remaining_seconds;
@@ -69,6 +72,7 @@ const project = ref<Project>();
 const busy = ref(false);
 const refreshError = ref('');
 const displayError = ref('');
+const errorContext = ref('');
 const notice = ref('');
 const detail = ref<'dashboard' | 'settings' | 'form'>('dashboard');
 const ticket = ref<Ticket>();
@@ -111,10 +115,11 @@ let deadline = 0;
 let expiry: ReturnType<typeof setTimeout> | undefined;
 let commandButton: HTMLElement | null = null;
 
-async function execute(callback: () => Promise<void>, refresh = false) {
+async function execute(callback: () => Promise<void>, refresh = false, context = '') {
   if (busy.value) return false;
   busy.value = true;
   if (!refresh) {
+    errorContext.value = '';
     displayError.value = '';
     notice.value = '';
   }
@@ -125,20 +130,51 @@ async function execute(callback: () => Promise<void>, refresh = false) {
   catch (error) {
     const code = error instanceof Error ? error.message : 'unexpected';
     stopCamera();
-    if (refresh) {
+    if (code === 'config_changed') {
+      clearTelemetry();
+      clearDetails();
+      clearHistory();
+      form.value = defaultForm();
+      if (detail.value === 'form') detail.value = 'settings';
+      errorContext.value = '';
+      displayError.value = code;
+      refreshError.value = '';
+      try { config.value = await request<Config>('config'); }
+      catch (failure) {
+        config.value = { printers: [], selected: '' };
+        detail.value = 'dashboard';
+        refreshError.value = failure instanceof Error ? failure.message : 'unexpected';
+      }
+    } else if (refresh) {
       refreshError.value = code;
       clearTelemetry();
       clearDetails();
     }
-    else displayError.value = code;
+    else {
+      errorContext.value = context;
+      displayError.value = code;
+    }
     return false;
   } finally { busy.value = false; }
 }
 
 function clearTelemetry() {
-  snapshot.value = undefined;
+  clearTimeout(staleTimer);
   sampledAt.value = 0;
+  snapshot.value = undefined;
   stopCamera();
+}
+
+function updateAge() {
+  if (!sampledAt.value) return;
+  const elapsed = Date.now() - sampledAt.value;
+  sampleAge.value = Math.max(0, Math.floor(elapsed / 1000));
+  if (snapshot.value && (elapsed < 0 || elapsed >= sampleLifetime)) {
+    snapshot.value = undefined;
+    syncStatus.value = '';
+    stopCamera();
+    void closeConfirm(true);
+  }
 }
 
 function clearCamera() {
@@ -162,7 +198,7 @@ async function toggleZoom() {
 
 function toggleLive() {
   if (live.value) return stopCamera();
-  if (locked.value || !sampledAt.value || selected.value?.protocol !== 'native' || document.hidden) return;
+  if (locked.value || !snapshot.value || selected.value?.protocol !== 'native' || document.hidden) return;
   stopCamera();
   displayError.value = '';
   void startLive(selected.value.id);
@@ -194,9 +230,10 @@ function clearHistory() {
 
 function visibilityChanged() {
   if (document.hidden) {
-    stopCamera();
-    sampledAt.value = 0;
+    visibilityEpoch++;
+    clearTelemetry();
     syncStatus.value = '';
+    void closeConfirm();
   } else if (selected.value && detail.value === 'dashboard' && !locked.value && !refreshError.value) {
     void load();
   }
@@ -221,7 +258,10 @@ async function load(retry = false) {
     }
     refreshError.value = '';
     if (!selected.value) return;
+    if (document.hidden) return;
+    const epoch = visibilityEpoch;
     const current = await request<Status>('status', { device: selected.value.id, retry });
+    if (document.hidden || epoch !== visibilityEpoch) return;
     const previous = snapshot.value;
     const elapsed = current.timing?.elapsed_seconds;
     const lastElapsed = previous?.timing?.elapsed_seconds;
@@ -230,14 +270,14 @@ async function load(retry = false) {
         || (current.progress != null && previous?.progress != null && current.progress < previous.progress)) stopCamera();
     snapshot.value = current;
     clearTimeout(staleTimer);
-    if (!document.hidden) {
-      sampledAt.value = Date.now();
-      staleTimer = setTimeout(() => { sampledAt.value = 0; stopCamera(); }, 30_000);
-    }
+    sampledAt.value = Date.now();
+    sampleAge.value = 0;
+    staleTimer = setTimeout(updateAge, sampleLifetime);
     if (autoCamera.value && !document.hidden && detail.value === 'dashboard') {
       try { await readCamera(selected.value.id, false); }
       catch (error) {
         stopCamera();
+        errorContext.value = 'cameraTitle';
         displayError.value = error instanceof Error ? error.message : 'unexpected';
       }
     }
@@ -311,20 +351,42 @@ function openSettings() {
 }
 
 async function prepare(action: string, event: Event) {
-  if (locked.value || detail.value !== 'dashboard' || !selected.value?.enabled || !snapshot.value?.actions?.includes(action)) return;
+  updateAge();
+  if (document.hidden || locked.value || detail.value !== 'dashboard' || !selected.value?.enabled || !snapshot.value?.actions?.includes(action)) return;
   stopCamera();
+  const epoch = visibilityEpoch;
   commandButton = event.currentTarget as HTMLElement;
   deadline = performance.now() + confirmationWindow;
   const prepared = await execute(async () => {
-    ticket.value = await request<Ticket>('prepare', { device: selected.value?.id, action, retry: true });
+    const result = await request<Ticket>('prepare', { device: selected.value?.id, action, retry: true });
+    updateAge();
+    if (document.hidden || epoch !== visibilityEpoch || !snapshot.value || performance.now() >= deadline) {
+      await dismiss();
+      return;
+    }
+    ticket.value = result;
+    await nextTick();
+    if (!ticket.value || document.hidden || epoch !== visibilityEpoch) {
+      clearTicket();
+      await dismiss();
+      return;
+    }
     confirmDialog.value?.showModal();
     firstConfirmAction.value?.focus();
   });
   if (prepared && ticket.value) {
     expiry = setTimeout(() => void closeConfirm(true), Math.max(0, deadline - performance.now()));
   } else {
+    commandButton = null;
     clearTelemetry();
-    await load();
+    if (!document.hidden) await load();
+  }
+}
+
+async function dismiss() {
+  try { await request('dismiss'); }
+  catch (error) {
+    if (!(error instanceof Error) || error.message !== 'unknown_request') throw error;
   }
 }
 
@@ -339,12 +401,7 @@ async function closeConfirm(expired = false) {
   const opener = commandButton;
   commandButton = null;
   clearTicket();
-  await execute(async () => {
-    try { await request('dismiss'); }
-    catch (error) {
-      if (!(error instanceof Error) || error.message !== 'unknown_request') throw error;
-    }
-  });
+  await execute(dismiss);
   if (expired) displayError.value = 'confirmation';
   await nextTick();
   opener?.focus();
@@ -352,7 +409,8 @@ async function closeConfirm(expired = false) {
 
 async function send() {
   if (busy.value || detail.value !== 'dashboard') return;
-  if (performance.now() >= deadline) {
+  updateAge();
+  if (document.hidden || !snapshot.value || performance.now() >= deadline) {
     await closeConfirm(true);
     return;
   }
@@ -378,17 +436,17 @@ async function readCamera(device: string, retry: boolean) {
 
 async function capture() {
   const printer = selected.value;
-  if (live.value || locked.value || detail.value !== 'dashboard' || !sampledAt.value || !printer?.camera_port || document.hidden) return;
+  if (live.value || locked.value || detail.value !== 'dashboard' || !snapshot.value || !printer?.camera_port || document.hidden) return;
   await execute(async () => {
     stopLive();
     clearCamera();
     await readCamera(printer.id, true);
-  });
+  }, false, 'cameraTitle');
 }
 
 function toggleCamera(event: Event) {
   if (!(event.target as HTMLInputElement).checked) stopCamera();
-  else if (!live.value && !locked.value && sampledAt.value && selected.value?.camera_port && !document.hidden) autoCamera.value = true;
+  else if (!live.value && !locked.value && snapshot.value && selected.value?.camera_port && !document.hidden) autoCamera.value = true;
 }
 
 async function readInfo() {
@@ -397,7 +455,7 @@ async function readInfo() {
   await execute(async () => {
     printerInfo.value = undefined;
     printerInfo.value = await request<PrinterInfo>('info', { device, retry: true });
-  });
+  }, false, 'printerInfo');
 }
 
 async function readFiles() {
@@ -407,7 +465,7 @@ async function readFiles() {
     printerFiles.value = undefined;
     metadata.value = undefined;
     printerFiles.value = await request<PrinterFiles>('files', { device, retry: true });
-  });
+  }, false, 'files');
 }
 
 async function readHistory() {
@@ -436,7 +494,7 @@ async function readMetadata(path: string) {
   await execute(async () => {
     metadata.value = undefined;
     metadata.value = await request<Metadata>('metadata', { device: printer.id, path, retry: true });
-  });
+  }, false, 'metadata');
 }
 
 function filamentMatch(slot: Project['slots'][number]) {
@@ -473,11 +531,17 @@ function openRemove() {
   firstRemoveAction.value?.focus();
 }
 
-const connection = computed(() => snapshot.value ? 'online' : refreshError.value ? 'disconnected' : busy.value && selected.value ? 'connecting' : 'disconnected');
+const connection = computed(() => {
+  if (snapshot.value) return 'online';
+  if (sampledAt.value) return 'stale';
+  return !refreshError.value && busy.value && selected.value ? 'connecting' : 'disconnected';
+});
 let timer: ReturnType<typeof setInterval>;
+let ageTimer: ReturnType<typeof setInterval>;
 onMounted(() => {
   document.addEventListener('visibilitychange', visibilityChanged);
   void load();
+  ageTimer = setInterval(updateAge, 1000);
   timer = setInterval(() => {
     if (!document.hidden && selected.value && detail.value === 'dashboard' && !locked.value && !refreshError.value) void load();
   }, 5000);
@@ -487,6 +551,7 @@ onBeforeUnmount(() => {
   stopCamera();
   clearHistory();
   clearInterval(timer);
+  clearInterval(ageTimer);
   clearTimeout(staleTimer);
   clearTimeout(expiry);
 });
@@ -503,7 +568,7 @@ onBeforeUnmount(() => {
         {{ t(detail === 'dashboard' ? 'settings' : 'dashboard') }}
       </button>
     </header>
-    <p v-if="displayError" class="notice error" role="alert">{{ t(displayError) }}</p>
+    <p v-if="displayError" class="notice error" role="alert">{{ errorContext ? t(errorContext) + ' · ' : '' }}{{ t(displayError) }}</p>
     <p v-if="notice" class="notice" role="status">{{ t(notice) }}</p>
 
     <template v-if="detail === 'dashboard'">
@@ -524,7 +589,9 @@ onBeforeUnmount(() => {
               <option v-for="printer in config.printers" :key="printer.id" :value="printer.id">{{ printer.label }}</option>
             </select>
           </div>
-          <p class="connection"><span :class="{ connected: snapshot }"></span>{{ t(connection) }} · {{ t(selected.protocol) }}</p>
+          <p class="connection"><span :class="{ connected: snapshot }"></span>{{ t(connection) }} · {{ t(selected.protocol) }}
+            <small v-if="sampledAt">{{ t('sampleAge') }} · {{ duration(sampleAge) }}</small>
+          </p>
           <button class="quiet" :disabled="locked" @click="load(true)">{{ t('refresh') }}</button>
         </div>
         <p v-if="refreshError" class="notice error" role="alert">{{ t(refreshError) }}</p>
@@ -562,7 +629,7 @@ onBeforeUnmount(() => {
             <dl class="temps">
               <div v-for="(temp, sensor) in snapshot?.temps || { nozzle: [null, null], bed: [null, null] }" :key="sensor">
                 <dt>{{ t(sensor) }}</dt>
-                <TemperatureTrend :value="temp[0]" :at="sampledAt" :label="t(sensor) + ' · ' + t('trend')" />
+                <TemperatureTrend :value="temp[0]" :at="snapshot ? sampledAt : 0" :label="t(sensor) + ' · ' + t('trend')" />
                 <dd>{{ temp[0] == null ? '—' : fmt(temp[0]) + ' °C' }}
                   <small v-if="temp[1] != null">/ {{ fmt(temp[1]) }} °C</small>
                 </dd>
@@ -585,12 +652,12 @@ onBeforeUnmount(() => {
             <template v-if="selected.protocol === 'native'">
               <p v-if="liveError" class="notice error" role="alert">{{ t(liveError) }}</p>
               <p v-if="!live" class="hint">{{ t('liveHelp') }}</p>
-              <button :disabled="!live && (locked || !sampledAt)" class="quiet" @click="toggleLive">{{ t(live ? 'liveStop' : 'liveStart') }}</button>
+              <button :disabled="!live && (locked || !snapshot)" class="quiet" @click="toggleLive">{{ t(live ? 'liveStop' : 'liveStart') }}</button>
             </template>
             <p v-if="!live && !jpeg" class="hint">{{ t(selected.camera_port ? 'cameraEmpty' : 'cameraHelp') }}</p>
             <template v-if="!live && selected.camera_port">
-              <button :disabled="locked || !sampledAt" class="quiet" @click="capture">{{ t('capture') }}</button>
-              <label class="check"><input type="checkbox" :checked="autoCamera" :disabled="locked || !sampledAt" @change="toggleCamera">{{ t('autoCamera') }}</label>
+              <button :disabled="locked || !snapshot" class="quiet" @click="capture">{{ t('capture') }}</button>
+              <label class="check"><input type="checkbox" :checked="autoCamera" :disabled="locked || !snapshot" @change="toggleCamera">{{ t('autoCamera') }}</label>
             </template>
           </section>
         </div>
@@ -696,7 +763,7 @@ onBeforeUnmount(() => {
                       <time v-if="file.modified_at != null" :datetime="new Date(file.modified_at * 1000).toISOString()">{{ new Date(file.modified_at * 1000).toLocaleDateString(locale) }}</time>
                     </small>
                   </div>
-                  <button v-if="selected.protocol === 'moonraker'" type="button" class="quiet" :disabled="locked"
+                  <button v-if="selected.protocol === 'moonraker'" type="button" class="quiet" :disabled="locked || !snapshot"
                     :aria-label="t('metadata') + ' · ' + file.path" @click="readMetadata(file.path)">{{ t('metadata') }}</button>
                 </li>
               </ul>
@@ -749,6 +816,7 @@ onBeforeUnmount(() => {
     <template v-else-if="detail === 'settings'">
       <section class="panel">
         <div class="heading"><h2>{{ t('printers') }}</h2><button class="primary" :disabled="busy" @click="openForm()">{{ t('add') }}</button></div>
+        <p class="hint">{{ t('uniqueNames') }}</p>
         <ul class="saved">
           <li v-for="printer in config.printers" :key="printer.id">
             <div><strong>{{ printer.label }}</strong><small>{{ t(printer.protocol) }}</small></div>
@@ -756,14 +824,15 @@ onBeforeUnmount(() => {
           </li>
         </ul>
         <template v-if="selected">
-          <label class="check"><input type="checkbox" :checked="selected.enabled" :disabled="busy"
+          <p id="target-help" class="notice">{{ t('targetHelp') }}</p>
+          <label class="check"><input type="checkbox" :checked="selected.enabled" :disabled="busy" aria-describedby="target-help"
             @change="toggleControls">
             {{ t('controls') }} · {{ selected.label }}
           </label>
           <p class="hint">{{ t('controlHelp') }}</p>
           <template v-if="selected.protocol === 'moonraker'">
             <label class="check">
-              <input type="checkbox" :checked="selected.send_enabled === true" :disabled="busy" aria-describedby="send-help" @change="toggleSend">
+              <input type="checkbox" :checked="selected.send_enabled === true" :disabled="busy" aria-describedby="target-help send-help" @change="toggleSend">
               {{ t('sendSetting') }} · {{ selected.label }}
             </label>
             <p id="send-help" class="hint">{{ t('sendHelp') }}</p>
@@ -779,7 +848,8 @@ onBeforeUnmount(() => {
     <form v-else class="panel form" @submit.prevent="saveForm">
       <h2>{{ t(form.device ? 'edit' : 'add') }}</h2>
       <fieldset :disabled="busy">
-        <label>{{ t('label') }}<input v-model.trim="form.label" required maxlength="60" autocomplete="off"></label>
+        <label>{{ t('label') }}<input v-model.trim="form.label" required maxlength="60" autocomplete="off" aria-describedby="name-help"></label>
+        <p id="name-help" class="hint">{{ t('uniqueNames') }}</p>
         <label>{{ t('address') }}<input v-model.trim="form.host" :required="!form.device" inputmode="decimal" maxlength="15" autocomplete="off" spellcheck="false">
           <small v-if="form.device">{{ t('addressKeep') }}</small>
         </label>
@@ -850,6 +920,7 @@ input:not([type=checkbox]), select { padding: 5px 8px; }
 .printer { display: grid; gap: 4px; flex: 1; min-width: min(100%, 180px); max-width: 350px; }
 label, dt { font-size: .84rem; font-weight: 700; }
 .connection { color: var(--oui-muted); font-size: .8rem; flex: 1; min-width: max-content; }
+.connection small { display: block; }
 .connection span { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--oui-muted); margin-right: 6px; }
 .connection span.connected { background: var(--oui-success); }
 .panel, dialog { border: 1px solid var(--oui-border); border-radius: 12px; color: var(--oui-text); background: var(--oui-surface); padding: 16px; min-width: 0; }

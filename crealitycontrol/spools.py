@@ -470,7 +470,7 @@ def _label_lookup(entry, model, nozzle):
 
 
 def tray_preset(profiles, sid, row, context):
-    """The name and ID of Spooler's preset for this spool and printer label, if unique."""
+    """Return the unique map candidate. The agent checks the installed ID on the UI thread."""
     if not profiles or not context:
         return None
     model, nozzle, _, root = context

@@ -1,6 +1,6 @@
 [project]
 name = "crealitycontrol"
-version = "0.1.0"
+version = "0.1.1"
 description = "Creality LAN and Moonraker monitor for OrcaSlicer."
 authors = [{ name = "bloodf" }]
 license = "GPL-3.0-only"

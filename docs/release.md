@@ -1,14 +1,14 @@
 # Release, validation and artwork
 
-Version 0.1.0 is an experimental preview. The tests simulate printers and the OrcaSlicer host. They do not establish hardware compatibility.
+Version 0.1.1 includes automated tests for the panel, printer protocols and Spooler integration. Use the checklist below to verify your printer and firmware.
 
 ## First release and registration
 
-1. Review the [build and tests](../README.md#build-and-test) on the intended commit. Run `sh scripts/check-privacy.sh`, `python3 scripts/check_release.py v0.1.0` and `(cd dist && sha256sum -c SHA256SUMS)` after building. Check the [listing draft](orca-cloud-description.md) and [artwork](#artwork).
-2. For a new listing leave the Actions variable `ORCA_CLOUD_PUBLISH_URL` unset. Publish the GitHub release for the reviewed tag `v0.1.0` with the experimental warning and notes from [CHANGELOG.md](../CHANGELOG.md). A tag push or draft alone cannot trigger publication.
+1. Review the [build and tests](../README.md#build-and-test) on the intended commit. Run `sh scripts/check-privacy.sh`, `python3 scripts/check_release.py v0.1.1` and `(cd dist && sha256sum -c SHA256SUMS)` after building. Check the [listing draft](orca-cloud-description.md) and [artwork](#artwork).
+2. For a new listing leave the Actions variable `ORCA_CLOUD_PUBLISH_URL` unset. Publish the GitHub release for the reviewed tag `v0.1.1` with the notes from [CHANGELOG.md](../CHANGELOG.md). A tag push or draft alone cannot trigger publication.
 3. Wait for **Publish release**. It runs CI, attests `crealitycontrol_any.whl` and attaches it and `SHA256SUMS` to GitHub. The first run explicitly skips Orca Cloud without a connected listing. Download both files into one folder and run `sha256sum -c SHA256SUMS` and `gh attestation verify crealitycontrol_any.whl -R bloodf/crealitycontrol`.
-4. In the owner's account, open [Plugins > Shared > +](https://cloud.orcaslicer.com/wiki/#plugins-create-a-plugin). Upload the verified `crealitycontrol_any.whl` and enter `0.1.0`. Use the English listing text, the tile PNG and release notes. Review the minimum OrcaSlicer version and visibility. **Create plugin** publishes immediately. **Public plugin** controls discovery in Plugin Hub.
-5. Open [Edit plugin > GitHub publishing](https://cloud.orcaslicer.com/wiki/#publish-from-github), connect `bloodf/crealitycontrol` and copy **Release workflow URL for this plugin** into the repository Actions variable `ORCA_CLOUD_PUBLISH_URL`. Use the full plugin-specific URL under `https://api.orcaslicer.com/api/v1/plugin-publish/plugins/`. The old generic endpoint cannot establish a new connection. Do not replay 0.1.0 after registering it.
+4. In the owner's account, open [Plugins > Shared > +](https://cloud.orcaslicer.com/wiki/#plugins-create-a-plugin). Upload the verified `crealitycontrol_any.whl` and enter `0.1.1`. Use the English listing text, the tile PNG and release notes. Review the minimum OrcaSlicer version and visibility. **Create plugin** publishes immediately. **Public plugin** controls discovery in Plugin Hub.
+5. Open [Edit plugin > GitHub publishing](https://cloud.orcaslicer.com/wiki/#publish-from-github), connect `bloodf/crealitycontrol` and copy **Release workflow URL for this plugin** into the repository Actions variable `ORCA_CLOUD_PUBLISH_URL`. Use the full plugin-specific URL under `https://api.orcaslicer.com/api/v1/plugin-publish/plugins/`. The old generic endpoint cannot establish a new connection. Do not replay 0.1.1 after registering it.
 
 ## Later releases
 

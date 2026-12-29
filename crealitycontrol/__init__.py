@@ -15,7 +15,7 @@ except ModuleNotFoundError as exc:
         raise
     orca = None
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 CONFIG_FILE = "printers.json"
 
 
@@ -140,6 +140,8 @@ class PageBridge:
                 elif kind in ("save", "remove"):
                     spools.publish(self.control.store.devices)
             except Fault as exc:
+                if str(exc) == "config_changed":
+                    spools.publish(self.control.store.devices)
                 values = {"error": str(exc)}
             except PermissionError:
                 values = {"error": "permission"}

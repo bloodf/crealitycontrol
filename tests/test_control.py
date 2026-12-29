@@ -1,4 +1,5 @@
 import json
+import multiprocessing
 import stat
 import tempfile
 import unittest
@@ -30,6 +31,17 @@ class FakePrinter:
             authorize(data)
             self.calls.append((device.id, action))
         return data
+
+
+def concurrent_save(path, barrier, replies, index):
+    control = Control(Store(path))
+    barrier.wait(timeout=10)
+    try:
+        control.handle("save", {"label": f"Bench {index}", "host": f"192.168.2.{index}"})
+    except Fault as exc:
+        replies.put(str(exc))
+    else:
+        replies.put("saved")
 
 
 class Tests(unittest.TestCase):
@@ -260,6 +272,88 @@ class Tests(unittest.TestCase):
             {k: (d.label, d.host) for k, d in devices.items()},
             {self.id: ("K2 Oficina", "192.168.2.100"), twin: ("K2 Bancada", "192.168.2.101")},
         )
+
+    def test_concurrent_processes_cannot_overwrite_each_other(self):
+        ctx = multiprocessing.get_context("spawn")
+        barrier, replies = ctx.Barrier(2), ctx.Queue()
+        workers = [
+            ctx.Process(target=concurrent_save, args=(self.path, barrier, replies, i))
+            for i in (1, 2)
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=15)
+            self.assertEqual(worker.exitcode, 0)
+        self.assertCountEqual(
+            [replies.get(timeout=1) for _ in workers], ["saved", "config_changed"]
+        )
+        self.assertEqual(len(Store(self.path).devices), 2)
+
+    def test_legacy_file_without_revision_is_preserved_until_a_successful_save(self):
+        legacy = json.loads(self.path.read_text())
+        del legacy["revision"]
+        self.path.write_text(json.dumps(legacy))
+        first, second = Control(Store(self.path)), Control(Store(self.path))
+        self.assertEqual(first.handle("config", {}), self.saved)
+        self.assertEqual(json.loads(self.path.read_text()), legacy)
+        first.handle("save", {"label": "New", "host": "192.168.2.101"})
+        updated = self.path.read_bytes()
+        self.assertTrue(json.loads(updated)["revision"])
+        with self.assertRaisesRegex(Fault, "^config_changed$"):
+            second.handle("remove", {"device": self.id})
+        self.assertEqual(self.path.read_bytes(), updated)
+        self.assertEqual(second.store.public(), first.store.public())
+
+    def test_stale_selection_reloads_without_restoring_removed_printer(self):
+        other = Control(Store(self.path))
+        other.handle("remove", {"device": self.id})
+        with self.assertRaisesRegex(Fault, "^config_changed$"):
+            self.control.handle("select", {"device": self.id})
+        self.assertEqual(self.control.handle("config", {}), other.store.public())
+        self.assertFalse(Store(self.path).devices)
+        self.control.handle("save", {"label": "New", "host": "192.168.2.101"})
+        self.assertEqual(len(Store(self.path).devices), 1)
+
+    def test_prepare_checks_persisted_controls_before_reading_printer(self):
+        args = {"device": self.id}
+        self.control.handle("controls", {**args, "enabled": True})
+        Control(Store(self.path)).handle("controls", {**args, "enabled": False})
+        with patch.object(self.printer, "sample") as sample:
+            with self.assertRaisesRegex(Fault, "^config_changed$"):
+                self.control.handle("prepare", {**args, "action": "pause"})
+            sample.assert_not_called()
+        self.assertFalse(self.store.devices[self.id].enabled)
+
+    def test_removal_or_revocation_invalidates_confirmation(self):
+        for kind, restore in (("controls", False), ("controls", True), ("remove", False)):
+            with self.subTest(kind=kind, restore=restore):
+                token = self.prepare()["token"]
+                other = Control(Store(self.path))
+                other.handle(kind, {"device": self.id, "enabled": False})
+                if restore:
+                    # Even restoring the same permissions must not restore the ticket.
+                    other.handle(kind, {"device": self.id, "enabled": True})
+                with self.assertRaisesRegex(Fault, "^config_changed$"):
+                    self.control.handle("run", {"device": self.id, "token": token})
+                self.assertIsNone(self.control.confirmation)
+                self.assertEqual(self.store.public(), other.store.public())
+                self.assertFalse(self.printer.calls)
+
+    def test_revocation_during_last_sample_blocks_dispatch(self):
+        token = self.prepare()["token"]
+        sample = self.printer.sample
+
+        def revoke(*args):
+            Control(Store(self.path)).handle("controls", {"device": self.id, "enabled": False})
+            return sample(*args)
+
+        with (
+            patch.object(self.printer, "sample", side_effect=revoke),
+            self.assertRaisesRegex(Fault, "^config_changed$"),
+        ):
+            self.control.handle("run", {"device": self.id, "token": token})
+        self.assertFalse(self.printer.calls)
 
     def test_private_storage_and_config(self):
         self.assertNotIn("192.168.2.100", repr(self.saved))

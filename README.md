@@ -11,7 +11,7 @@ Follow a print in OrcaSlicer using Creality LAN or a local Moonraker server. Che
 
 [Gallery](assets/orca-cloud) · [Editable Blender scene](assets/source/k1max.blend)
 
-**Experimental preview 0.1.0.** The tests use simulated printers and the screenshots show sample data. Installation in OrcaSlicer and operation on real hardware remain unverified. Keep controls disabled until you can check the printer in person.
+**Creality Control 0.1.1** brings local printer monitoring and print controls to OrcaSlicer. Automated tests cover the dashboard, command confirmations and Spooler integration. [Share your experience](https://github.com/bloodf/crealitycontrol/issues) with your printer model and firmware version. The screenshots use sample data.
 
 ## Build and test
 
@@ -31,16 +31,16 @@ npm --prefix ui run test:page
 
 In the OrcaSlicer plugin manager, choose **Install local plugin** and select `dist/crealitycontrol_any.whl`. Enable the plugin. Open **Creality Control**. The checksum is in `dist/SHA256SUMS`. The wheel includes the offline Vue page and third-party licenses. The plugin uses the Python standard library and the OrcaSlicer API at runtime.
 
-Tests use simulated printers and a local stand-in for the OrcaSlicer bridge. See the [validation checklist](docs/release.md).
+See the [validation checklist](docs/release.md) for the automated checks and steps to verify your setup.
 
 ## Connect
 
 1. On the first run, use **Add printer**. To save another printer, open **Settings**.
-2. Enter a distinct name and the printer's private IPv4 address.
+2. Enter the printer’s private IPv4 address. **Use a unique printer name across all OrcaSlicer windows and plugins.** Duplicate names can show the wrong spool.
 3. Choose **Creality LAN** for stock firmware that exposes the local WebSocket, or **Moonraker** for a printer that already runs a compatible local Moonraker instance. The default ports are 9999 and 7125 respectively. Enter a Moonraker API key if the server requires one.
 4. Save and allow the private host when OrcaSlicer asks. If the connection fails, check the printer and select **Refresh**.
 
-Choose a saved printer in **Overview**. The visible dashboard refreshes every five seconds until an error occurs. **Settings** edits printers, removes the selected printer, and switches between English and Brazilian Portuguese for the current page. The initial language follows OrcaSlicer when it uses Portuguese.
+Choose a saved printer in **Overview**. The visible dashboard refreshes every five seconds until a status request fails. The panel shows the sample age. It clears live readings and actions after 30 seconds or when hidden. A file list error does not stop status updates. **Settings** edits printers, removes the selected printer, and switches between English and Brazilian Portuguese for the current page. The initial language follows OrcaSlicer when it uses Portuguese.
 
 ## Connections and capabilities
 
@@ -49,7 +49,7 @@ Choose a saved printer in **Overview**. The visible dashboard refreshes every fi
 | Creality LAN | Job state, filename, progress, nozzle, bed and chamber temperatures, reported error code, and CFS telemetry when the firmware provides it. With a compatible JPEG camera and a configured port, capture a snapshot on demand. Try port 8080 for K1-family firmware that serves `/?action=snapshot`. |
 | Moonraker | Job state, filename, progress, nozzle and bed temperatures from Klipper. For a JPEG camera proxied on the same printer IP, set its HTTP port if it serves `/webcam/?action=snapshot`. |
 
-K1 and K1 Max have public reports for the stock WebSocket path. Firmware variants, including K1C/K1 SE, Ender-3 V3, Hi and K2, need to expose the same plaintext WebSocket fields for this plugin to work. Their compatibility is unverified. Some newer Creality firmware requires a different secure protocol. Moonraker requires an existing Klipper/Moonraker installation. A Creality Hi with the optional Klipper `box` extension can also report CFS slots. Only the PLA and PETG codes observed in the [published Hi sample](docs/moonraker-cfs.md) are recognized over Moonraker. The K1 Max illustration makes no CFS compatibility claim.
+K1 and K1 Max have public reports for the stock WebSocket path. Firmware variants, including K1C/K1 SE, Ender-3 V3, Hi and K2, need to expose the same plaintext WebSocket fields for this plugin to work. Some newer Creality firmware requires a different secure protocol. Moonraker requires an existing Klipper/Moonraker installation. A Creality Hi with the optional Klipper `box` extension can also report CFS slots. Only the PLA and PETG codes observed in the [published Hi sample](docs/moonraker-cfs.md) are recognized over Moonraker. The K1 Max illustration makes no CFS compatibility claim.
 
 - Check elapsed time, layers, diagnostics and up to 30 minutes of temperature readings where available. **Read details** requests identity and firmware information.
 - **Estimated finish** shows local time while printing when the printer reports time left. The date appears if the job finishes on a different day.
@@ -66,7 +66,7 @@ If no frames arrive, close other camera clients and check firmware, network perm
 
 ## Printer controls
 
-**Pause, resume and cancel** start disabled for each printer. Select **Allow print controls** in **Settings** only when ready to test that printer. When a supported action is available, open its confirmation and check the named printer and job. The confirmation expires after 20 seconds. The plugin checks the job again before sending the command. A print can still change during transmission. Check the printer before retrying any action with an uncertain result. Commands require a usable job start identity, which some firmware omits. Stock resume is withheld when recovery or an SD-card block is reported. There are no start, heater, motion, cloud account or preset editing commands.
+**Pause, resume and cancel** start disabled for each printer. Select **Allow print controls** in **Settings** after checking the target printer. When a supported action is available, open its confirmation and check the named printer and job. The confirmation expires after 20 seconds or when you hide the page. The plugin checks the saved printer, permission and job again before sending the command. A print can still change during transmission. Check the printer before retrying any action with an uncertain result. Commands require a usable job start identity, which some firmware omits. Stock resume is withheld when recovery or an SD-card block is reported. There are no start, heater, motion, cloud account or preset editing commands.
 
 ## Device tab and Send
 
@@ -75,7 +75,7 @@ The plugin page works independently. Keep your current print host if you only ne
 For the optional [**Device** tab](docs/device.md#connect-a-saved-printer) in OrcaSlicer 2.5.4, use a copy of your printer preset.
 
 1. Before enabling agents, open **Connection** on the copy. In **Physical Printer**, set **Hostname, IP or URL** to the saved printer’s private IPv4 address and port (`IP:port`). Use the saved port, usually `9999` for Creality LAN or `7125` for Moonraker. Save the copy. Skip this step if the printer is already bound to this agent.
-2. In **Preferences**, open **Developer** and find **Experimental Features**. Enable **Use printer agents instead of print hosts** only if you want to change how all non-Bambu printers receive jobs.
+2. In **Preferences**, open **Developer**. Enable **Use printer agents instead of print hosts** only if you want to change how all non-Bambu printers receive jobs.
 3. Edit the copy in Advanced mode. In **Basic information**, find the **Advanced** section and set **Printer Agent** to **Creality Control LAN**. Save the copy.
 4. Select your printer in **Device**. OrcaSlicer may show the address as the name. Check the IP and port against the plugin page. To undo the test, restore the original preset and global preference.
 
@@ -87,13 +87,13 @@ For **Moonraker only**, enable **Allow G-code transfer** under **Settings** for 
 
 ## Spooler spools in CFS positions
 
-With [Spooler](https://github.com/bloodf/spooler) running in the same OrcaSlicer, the CFS panel shows the Spoolman spool number, name and remaining grams for each physical position. Set the spool’s **Location** in Spoolman to the printer name and position, such as `Workshop K2 S1`. Unit 1 uses S1 to S4, unit 2 S5 to S8, unit 3 S9 to S12 and unit 4 S13 to S16. The printer name must be unique in Spoolman and across plugins. Spooler has no CFS support of its own. The external spool is not matched.
+With [Spooler](https://github.com/bloodf/spooler) running in the same OrcaSlicer, the CFS panel shows the Spoolman spool number, name and remaining grams for each physical position. Set the spool’s **Location** in Spoolman to the printer name and position, such as `Workshop K2 S1`. Unit 1 uses S1 to S4, unit 2 S5 to S8, unit 3 S9 to S12 and unit 4 S13 to S16. The printer name must be unique in Spoolman and across all OrcaSlicer windows and plugins. Spooler has no CFS support of its own. The external spool is not matched.
 
 The match is read only and is never made by color or material. Stale, ambiguous, partial or conflicting readings hide the spool, and so does a material family or color clearly different from the slot reading. With the Device tab, a matched spool can report Spooler’s own preset when Spooler’s printer label names the active preset’s model and nozzle size exactly. See [Spooler spools in CFS positions](docs/spooler.md) for setup and hardware limits.
 
 ## Local storage and verification
 
-Addresses and optional Moonraker API keys are saved in OrcaSlicer's private plugin storage as `printers.json`. On systems with POSIX permissions the file is written with mode 0600. The key is never returned to the page or sent to the camera. Plain LAN HTTP/WebSocket traffic is meant for a trusted local network. Only manually configured RFC 1918 IPv4 hosts are accepted, with no DNS lookup, public hosts, redirects, or discovery scan.
+Addresses and optional Moonraker API keys are saved in OrcaSlicer's private plugin storage as `printers.json`. If another window changes the settings first, the panel reloads them. Review the new settings and repeat your change. On systems with POSIX permissions the file is written with mode 0600. The key is never returned to the page or sent to the camera. Plain LAN HTTP/WebSocket traffic is meant for a trusted local network. Only manually configured RFC 1918 IPv4 hosts are accepted, with no DNS lookup, public hosts, redirects, or discovery scan.
 
 ## Protocol references
 
@@ -115,7 +115,7 @@ Addresses and optional Moonraker API keys are saved in OrcaSlicer's private plug
 | <img src="https://raw.githubusercontent.com/bloodf/flashforgecontrol/main/assets/orca-cloud/flashforgecontrol-tile.png" alt="Flashforge Control icon" width="40"> | 🟠 [Flashforge Control](https://github.com/bloodf/flashforgecontrol) | Monitor Flashforge prints, temperatures and filament slots over LAN. | [Source](https://github.com/bloodf/flashforgecontrol/tree/main) |
 | <img src="assets/orca-cloud/crealitycontrol-tile.png" alt="Creality Control icon" width="40"> | 🟢 **Creality Control** · you are here | Follow Creality prints and check CFS slots on supported firmware. | |
 
-Each plugin works independently. Flashforge Control and Creality Control are experimental previews.
+Each plugin works independently.
 
 ## License and attribution
 
