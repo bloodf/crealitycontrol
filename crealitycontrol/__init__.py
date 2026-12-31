@@ -15,7 +15,7 @@ except ModuleNotFoundError as exc:
         raise
     orca = None
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 CONFIG_FILE = "printers.json"
 
 
@@ -137,9 +137,11 @@ class PageBridge:
                         for slot in box["slots"]:
                             slot["profile"] = agent.material_profile(slot)
                     result["spooler"] = self.spooler_view(result, args)
-                elif kind in ("save", "remove"):
+                elif kind in ("config", "save", "remove"):
                     spools.publish(self.control.store.devices)
             except Fault as exc:
+                if str(exc) == "config_changed":
+                    spools.publish(self.control.store.devices)
                 values = {"error": str(exc)}
             except PermissionError:
                 values = {"error": "permission"}
@@ -162,6 +164,11 @@ class PageBridge:
                 and args.get("retry") is True
             ):
                 if kind == "save":
+                    # Refresh before the host prompt. Store.save still checks under lock.
+                    current = self.control.handle("config", {})
+                    if args.get("revision") != current["revision"]:
+                        spools.publish(self.control.store.devices)
+                        raise Fault("config_changed")
                     prior = self.control._device(args) if args.get("device") else None
                     device = Device.create(args, prior)
                 else:

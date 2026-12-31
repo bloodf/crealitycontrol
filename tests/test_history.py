@@ -137,13 +137,23 @@ class HistoryTests(unittest.TestCase):
             store = Store(Path(directory) / "printers.json")
             printer = Mock()
             control = Control(store, printer)
-            first = control.handle("save", {"host": "192.168.2.100", "label": "Bench"})[
-                "selected"
-            ]
-            second = control.handle(
-                "save", {"host": "192.168.2.101", "label": "Other"}
+            first = control.handle(
+                "save",
+                {
+                    "revision": control.store.page_revision,
+                    "host": "192.168.2.100",
+                    "label": "Bench",
+                },
             )["selected"]
-            control.handle("select", {"device": first})
+            second = control.handle(
+                "save",
+                {
+                    "revision": control.store.page_revision,
+                    "host": "192.168.2.101",
+                    "label": "Other",
+                },
+            )["selected"]
+            control.handle("select", {"revision": store.page_revision, "device": first})
             entered, release = Event(), Event()
             answered = {i: Event() for i in range(1, 5)}
             replies = {}
@@ -163,7 +173,13 @@ class HistoryTests(unittest.TestCase):
             bridge = PageBridge(post, control)
 
             def send(id, kind, device):
-                bridge.receive({"id": id, "type": kind, "args": {"device": device}})
+                bridge.receive(
+                    {
+                        "id": id,
+                        "type": kind,
+                        "args": {"revision": store.page_revision, "device": device},
+                    }
+                )
 
             send(1, "history", first)
             try:

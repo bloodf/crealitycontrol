@@ -158,8 +158,14 @@ class CameraTest(unittest.TestCase):
     def test_pending_video_does_not_block_status_or_follow_a_new_target(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         control = Control(Store(Path(folder) / "printers.json"))
-        other = control.handle("save", {"label": "Other", "host": OTHER})["selected"]
-        device = control.handle("save", {"label": "Test", "host": HOST})["selected"]
+        other = control.handle(
+            "save",
+            {"revision": control.store.page_revision, "label": "Other", "host": OTHER},
+        )["selected"]
+        device = control.handle(
+            "save",
+            {"revision": control.store.page_revision, "label": "Test", "host": HOST},
+        )["selected"]
         entered, release = Event(), Event()
         done = {n: Event() for n in range(1, 5)}
         replies = {}
@@ -185,6 +191,7 @@ class CameraTest(unittest.TestCase):
                         "id": n,
                         "type": kind,
                         "args": {
+                            "revision": control.store.page_revision,
                             "device": device if n != 4 else other,
                             "sdp": OFFER,
                             "host": OTHER,

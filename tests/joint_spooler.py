@@ -584,7 +584,8 @@ class JointTest(unittest.TestCase):
     def test_other_printer_and_a_name_used_by_two_plugins(self):
         self.start_spooler()
         page, posted, _ = self.open_page()
-        page.on_message({"id": 1, "type": "select", "args": {"device": SECOND}})
+        args = {"device": SECOND, "revision": page.bridge.control.store.page_revision}
+        page.on_message({"id": 1, "type": "select", "args": args})
         deadline = time.monotonic() + 5
         while not any(m.get("id") == 1 for m in posted) and time.monotonic() < deadline:
             time.sleep(0.01)
